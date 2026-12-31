@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
-  ArrowDownToLine, ArrowDownRight, ArrowLeft, ArrowRight, Camera,
+  ArrowDownToLine, ArrowDownRight, ArrowLeft, ArrowRight, Camera, Check,
   ChevronLeft, ChevronRight, CircleAlert, Cloud, FileText,
   Image, ListFilter, Pencil, ReceiptText, Search, Smartphone, Wallet,
 } from 'lucide-react';
@@ -26,6 +26,19 @@ export const dateLabel = (date) => new Date(date + 'T12:00:00').toLocaleDateStri
 });
 const originalAmount = (entry) => (entry.currency === 'JPY' ? jpyOriginal : usdOriginal).format(entry.amount);
 export const isReview = (entry) => entry.status === 'draft' || Boolean(entry.review) || entry.usdCents == null;
+function receiptStatus(entry) {
+  if (!entry?.receipt && !entry?.receiptPath) return null;
+  return entry.checkedAt ? 'checked' : 'unchecked';
+}
+
+function ReceiptStatus({ status }) {
+  if (!status) return null;
+  return <span className={'receipt-status receipt-status-' + status}>
+    {status === 'checked' && <Check size={12} strokeWidth={2} />}
+    {status === 'checked' ? 'Checked' : 'Unchecked'}
+  </span>;
+}
+
 export const sortExpenses = (entries) => [...entries].sort((a, b) => (
   b.date.localeCompare(a.date) || (b.createdAt || b.updatedAt).localeCompare(a.createdAt || a.updatedAt)
 ));
@@ -49,7 +62,7 @@ export function CaptureCard({ onCamera, onUpload, saving }) {
   return <section className="capture-card">
     <div className="capture-copy">
       <h2>Save a receipt</h2>
-      <p>Take a photo now. Outlay will look for the total and keep the image for later.</p>
+      <p>Take a photo now. Outlay will read the details and keep the image for later.</p>
     </div>
     <ReceiptMotif />
     <div className="capture-actions">
@@ -90,6 +103,7 @@ export function ExpenseList({ entries, onOpen, empty, showHeading = true }) {
         <span className="entry-description">
           <strong>{titleOf(entry)}</strong>
           <small><span className="list-mobile-date">{dateLabel(entry.date)} · </span>{categoryName(entry.category)}
+            <ReceiptStatus status={receiptStatus(entry)} />
             {isReview(entry) && <span className="review-dot" title="Needs review" />}
           </small>
         </span>
@@ -167,7 +181,7 @@ export function Overview({ entries, onCamera, onUpload, onOpen, onActivity, savi
   const [year, setYear] = useState(today.getFullYear());
   const [month, setMonth] = useState(today.getMonth());
   const monthEntries = ofMonth(entries, year, month);
-  const reviewCount = entries.filter(isReview).length;
+  const uncheckedCount = entries.filter((entry) => receiptStatus(entry) === 'unchecked').length;
   const monthLabel = monthName(months[month]) + ' ' + year;
 
   return <>
@@ -189,9 +203,9 @@ export function Overview({ entries, onCamera, onUpload, onOpen, onActivity, savi
       </section>
       <div className="dashboard-side">
         <CaptureCard onCamera={onCamera} onUpload={onUpload} saving={saving} />
-        <button className="panel review-panel" onClick={() => onActivity('review')}>
+        <button className="panel review-panel" onClick={() => onActivity('unchecked')}>
           <span className="review-icon"><CircleAlert size={19} strokeWidth={1.65} /></span>
-          <span><strong>Needs review</strong><small>{reviewCount === 1 ? '1 entry' : reviewCount + ' entries'}</small></span>
+          <span><strong>Unchecked receipts</strong><small>{uncheckedCount === 1 ? '1 receipt' : uncheckedCount + ' receipts'}</small></span>
           <ArrowRight size={17} />
         </button>
       </div>
@@ -215,6 +229,7 @@ export function Activity({ entries, filter, setFilter, onOpen }) {
   const availableMonths = [...new Set(entries.map((entry) => entry.date.slice(0, 7)))].sort().reverse();
   const filtered = sortExpenses(entries.filter((entry) => (
     (filter !== 'review' || isReview(entry))
+    && (filter !== 'checked' && filter !== 'unchecked' || receiptStatus(entry) === filter)
     && (!month || entry.date.startsWith(month))
     && (!payment || payment === entry.payment)
     && (!category || category === entry.category)
@@ -223,8 +238,10 @@ export function Activity({ entries, filter, setFilter, onOpen }) {
   )));
   return <section className="panel activity-panel">
     <div className="activity-bar">
-      <div className="segments" aria-label="Entry status">
+      <div className="segments activity-status" aria-label="Entry status">
         <button className={filter === 'all' ? 'selected' : ''} aria-pressed={filter === 'all'} onClick={() => setFilter('all')}>All entries</button>
+        <button className={filter === 'unchecked' ? 'selected' : ''} aria-pressed={filter === 'unchecked'} onClick={() => setFilter('unchecked')}>Unchecked</button>
+        <button className={filter === 'checked' ? 'selected' : ''} aria-pressed={filter === 'checked'} onClick={() => setFilter('checked')}>Checked</button>
         <button className={filter === 'review' ? 'selected' : ''} aria-pressed={filter === 'review'} onClick={() => setFilter('review')}>Needs review</button>
       </div>
       <label className="search-input"><Search size={16} /><input type="search" value={search} onChange={(event) => setSearch(event.target.value)}
@@ -246,7 +263,11 @@ export function Activity({ entries, filter, setFilter, onOpen }) {
       </select>
       <span className="filtered-total">{formatUsd(usdTotal(filtered))} USD</span>
     </div>
-    <ExpenseList entries={filtered} onOpen={onOpen} empty={filter === 'review' ? 'No entries need review.' : 'No expenses to show.'} />
+    <ExpenseList entries={filtered} onOpen={onOpen} empty={{
+      review: 'No entries need review.',
+      checked: 'No checked receipts to show.',
+      unchecked: 'No unchecked receipts to show.',
+    }[filter] || 'No expenses to show.'} />
   </section>;
 }
 
@@ -300,8 +321,12 @@ function ReceiptPreview({ entry, readReceipt }) {
   </section>;
 }
 
-export function ExpenseEditor({ entry, defaultCurrency, onSave, onClose, onDelete, onRetryScan, readReceipt, scanProgress, busy, error }) {
-  const [form, setForm] = useState(() => ({
+export function ExpenseEditor({ entry, defaultCurrency, onSave, onSetChecked, onClose, onDelete,
+  onRetryScan, readReceipt, scanProgress, scanSuggestion, busy, error }) {
+  const [edits, setEdits] = useState({});
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const status = receiptStatus(entry);
+  const savedFields = {
     amount: entry?.amount == null ? '' : String(entry.amount),
     currency: entry?.currency || defaultCurrency,
     date: entry?.date || localDate(),
@@ -309,35 +334,36 @@ export function ExpenseEditor({ entry, defaultCurrency, onSave, onClose, onDelet
     category: entry?.category || '',
     payment: entry?.payment || '',
     note: entry?.note || '',
-  }));
-  const [confirmDelete, setConfirmDelete] = useState(false);
-  const touched = useRef(new Set());
-  const hasReceipt = entry?.receipt || entry?.receiptPath;
-  const scannedAmount = entry?.amount;
-  const scannedCurrency = entry?.currency;
-  const scannedDate = entry?.date;
-  useEffect(() => {
-    if (!scannedDate) return;
-    setForm((current) => ({
-      ...current,
-      amount: touched.current.has('amount') || scannedAmount == null ? current.amount : String(scannedAmount),
-      currency: touched.current.has('currency') ? current.currency : scannedCurrency,
-      date: touched.current.has('date') ? current.date : scannedDate,
-    }));
-  }, [scannedAmount, scannedCurrency, scannedDate]);
+  };
+  const { message: suggestionMessage, ...suggestions } = scanSuggestion || {};
+  if (suggestions.amount != null) suggestions.amount = String(suggestions.amount);
+  const form = { ...savedFields, ...suggestions, ...edits };
+  const canCheckSaved = entry?.status === 'posted' && entry.amount != null
+    && Object.keys(savedFields).every((field) => form[field] === savedFields[field]);
   const change = (name) => (event) => {
-    touched.current.add(name);
-    setForm((current) => ({ ...current, [name]: event.target.value }));
+    const { value } = event.target;
+    setEdits((current) => ({ ...current, [name]: value }));
   };
   return <>
     <button className="text-button back-button" onClick={onClose}><ArrowLeft size={16} /> Back</button>
-    <div className={'editor-layout' + (hasReceipt ? ' with-photo' : '')}>
-      <form className="panel expense-form" onSubmit={(event) => { event.preventDefault(); onSave(form); }}>
+    <div className={'editor-layout' + (status ? ' with-photo' : '')}>
+      <form className="panel expense-form" onSubmit={(event) => {
+        event.preventDefault();
+        onSave(form, { check: event.nativeEvent.submitter?.value === 'check' });
+      }}>
         <div className="panel-heading"><h2>{entry ? 'Expense details' : 'New expense'}</h2></div>
-        {entry?.review && <div className="inline-note"><CircleAlert size={16} />{entry.review}</div>}
+        {status && <div className="receipt-check-row">
+          <ReceiptStatus status={status} />
+          {status === 'checked' && <button className="text-button" type="button" disabled={busy}
+            onClick={() => onSetChecked(false)}>Mark unchecked</button>}
+          {status === 'unchecked' && canCheckSaved && <button className="text-button" type="button" disabled={busy}
+            onClick={() => onSetChecked(true)}>Mark checked</button>}
+        </div>}
+        {suggestionMessage ? <div className="inline-note" role="status"><ReceiptText size={16} />{suggestionMessage}</div>
+          : entry?.review && <div className="inline-note"><CircleAlert size={16} />{entry.review}</div>}
         {scanProgress != null && <div className="inline-note" role="status"><ReceiptText size={16} /> Reading receipt{scanProgress > 0 ? ' · ' + scanProgress + '%' : '…'}</div>}
-        {hasReceipt && entry.scanState !== 'queued' && (entry.status === 'draft' || entry.review) && <button className="text-button retry-button" type="button"
-          onClick={() => onRetryScan(entry.id)}><ReceiptText size={15} /> Read receipt again</button>}
+        {status && entry.scanState !== 'queued' && scanProgress == null && <button className="text-button retry-button" type="button"
+          disabled={busy} onClick={() => onRetryScan(entry.id)}><ReceiptText size={15} /> Read receipt again</button>}
         <div className="field-row amount-fields">
           <label>Total paid<input required value={form.amount} onChange={change('amount')} inputMode={form.currency === 'JPY' ? 'numeric' : 'decimal'}
             placeholder={form.currency === 'JPY' ? '0' : '0.00'} /></label>
@@ -362,6 +388,9 @@ export function ExpenseEditor({ entry, defaultCurrency, onSave, onClose, onDelet
         {error && <p className="error" role="alert">{error}</p>}
         <div className="form-actions">
           <button type="submit" className="button button-primary" disabled={busy}>{busy ? 'Saving…' : 'Save expense'}</button>
+          {status && !canCheckSaved && <button type="submit" value="check" className="button button-outline" disabled={busy}>
+            Save &amp; mark checked
+          </button>}
           {entry && <button type="button" className="text-button delete-button" onClick={() => setConfirmDelete(true)}>Delete</button>}
         </div>
         {confirmDelete && <div className="delete-confirm" role="alert">
@@ -370,7 +399,7 @@ export function ExpenseEditor({ entry, defaultCurrency, onSave, onClose, onDelet
           <button type="button" className="text-button" onClick={() => setConfirmDelete(false)}>Keep expense</button>
         </div>}
       </form>
-      {hasReceipt && <ReceiptPreview entry={entry} readReceipt={readReceipt} />}
+      {status && <ReceiptPreview entry={entry} readReceipt={readReceipt} />}
     </div>
   </>;
 }

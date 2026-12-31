@@ -21,7 +21,7 @@ Without a cloud connection, entries and receipt images are stored in this browse
 4. For local development, copy `.env.example` to `.env.local`, fill in `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY`, and restart Vite.
 5. Open **Settings** in Outlay and sign in with the user you created. Use the same account and deployed site on both devices. If you already entered expenses while signed out, use **Copy device expenses** on each device with entries to bring over.
 
-Changes and photos are saved on the device first. The app syncs when connected and retries on returning to the app. A receipt already viewed on a device remains available there offline. Open **Activity → Needs review** to resolve uncertain receipt totals, currency or dates.
+Changes and photos are saved on the device first. The app syncs when connected and retries on returning to the app. A receipt already viewed on a device remains available there offline. Open **Activity → Unchecked** to find receipts you have yet to verify. Mark a receipt checked from its expense details, or save and mark it checked together when editing. The checked status syncs with the expense.
 
 ## Publish with GitHub Pages
 
@@ -34,6 +34,6 @@ Changes and photos are saved on the device first. The app syncs when connected a
 ## Receipt reading and exchange rates
 
 - Receipt reading uses Tesseract.js with English and Japanese text recognition. Your browser downloads the OCR components and reads the image on the device. The first scan needs a connection for those downloads.
-- A clearly labeled total can be recorded automatically. If the amount is unclear, the photo is saved for manual review. A JPY receipt needs a purchase date before its amount is included in the USD totals.
+- Outlay fills in the merchant, purchase date, total paid, currency, payment method, and category when it can read them. If the amount is unclear, the photo is saved for manual review. A JPY receipt needs a purchase date before its amount is included in the USD totals. Open an older receipt and select **Read receipt again** to see new suggestions, then save to apply them.
 - Frankfurter supplies historical JPY-to-USD rates. Outlay uses the purchase date or the most recent published rate on or before it and stores the rate with the expense. A pending conversion is retried when connected.
 - The Supabase free tier has storage limits and may pause inactive projects. If a project pauses, restore it in the dashboard to resume device sync. Before throwing away an important receipt, check that the saved image is readable and visible on your second device.

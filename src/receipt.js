@@ -1,223 +1,137 @@
-const totalLabels = [
-  {
-    priority: 5,
-    pattern: /\b(?:(?:total|amount)\s+(?:paid|charged)|paid\s+amount)\b|領\s*収\s*金\s*額|お?\s*支\s*払(?:い)?\s*(?:金\s*額|額)/i,
-  },
-  {
-    priority: 4,
-    pattern: /\b(?:grand\s+total|final\s+total|total\s+sale)\b|(?:税込|お買上(?:げ)?|お会計)\s*合\s*計|総\s*合\s*計/i,
-  },
-  {
-    priority: 2,
-    pattern: /\b(?:total\s+due|amount\s+due)\b|請\s*求\s*金\s*額/i,
-  },
-  {
-    priority: 3,
-    pattern: /\b(?:t\s*o\s*t\s*a\s*l(?:\s+amount)?|purchase\s+total)\b|合\s*計|総\s*額|お\s*会\s*計/i,
-  },
-];
+import { parseReceipt } from './receipt-parser.js';
+import { prepareReceiptPhoto } from './receipt-image.js';
 
-const excludedTotal = /\b(?:sub[\s-]*total|(?:tax(?:es)?|tips?|savings?|discounts?|refunds?|cash|change|tender(?:ed)?)\s+total|total\s+(?:tax(?:es)?|tips?|savings?|discounts?|refunds?|cash|change|tender(?:ed)?|items?|qty|quantity|units?|before\s+tax|excl\.?\s+(?:tax|vat)))\b|小\s*計|(?:消費税|外税|内税|税額)\s*(?:の)?\s*合\s*計|合\s*計\s*(?:点数|個数|税額)|^\s*(?:お?預(?:り|かり)|お?釣[り銭]|税\s*額|返\s*金)/i;
+export { parseReceipt };
 
-const moneyPattern = /^(?:(US\s*\$|USD(?:\s*\$)?|JPY(?:\s*¥)?|JP\s*¥|\$|¥|金)\s*)?((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?:\s*(USD|JPY|円(?:也)?|\$|¥))?$/i;
-const japaneseCurrency = /¥|\bJPY\b|\d\s*円/i;
-const usCurrency = /\bUSD\b|\bUS\s*\$|(?:^|[^\p{L}])\$\s*\d|\d\s*\$/iu;
-const foreignCurrency = /\b(?:AUD|CAD|EUR|GBP|HKD|KRW|SGD|TWD|CNY)\b|[€£₩]|(?<!\p{L})(?:(?:CA|AU|HK|NT|NZ)\s*|[ACS])\$/iu;
-const japaneseWriting = /[ぁ-ゖァ-ヺ]|合\s*計|領\s*収|消\s*費\s*税|円/;
-const monthNames = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
-const monthName = '(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)';
-const monthFirstDate = new RegExp('\\b' + monthName + '\\s+(\\d{1,2})(?:st|nd|rd|th)?[,]?\\s+(\\d{4}|\\d{2})\\b', 'i');
-const dayFirstDate = new RegExp('\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+' + monthName + '[,]?\\s+(\\d{4}|\\d{2})\\b', 'i');
-
-function normalizeLine(line) {
-  return line.normalize('NFKC').replace(/[\u200b-\u200f\u2060\ufeff]/g, '').replace(/[ \t]+/g, ' ').trim();
-}
-
-function detectCurrency(text) {
-  const yen = japaneseCurrency.test(text);
-  const dollar = usCurrency.test(text);
-  if (yen === dollar || foreignCurrency.test(text)) return null;
-  return yen ? 'JPY' : 'USD';
-}
-
-function stripDecoration(segment) {
-  return segment
-    .replace(/^\s*(?:\((?:税込|incl\.?\s+(?:tax|vat))\)\s*)/i, '')
-    .replace(/\s*(?:\((?:税込|incl\.?\s+(?:tax|vat))\)|incl\.?\s+(?:tax|vat))\s*$/i, '')
-    .replace(/^(?:[\s:=*#·•…※]+|\.{2,}\s*)+|[\s:=*#·•…※]+$/g, '');
-}
-
-function parseMoney(segment) {
-  const cleaned = stripDecoration(segment);
-  const price = japaneseCurrency.test(cleaned) ? cleaned.replace(/[-‐‑–]$/, '').trimEnd() : cleaned;
-  const parts = price.match(moneyPattern);
-  if (!parts) return null;
-
-  const [, prefix = '', digits, suffix = ''] = parts;
-  const amount = Number(digits.replace(/,/g, ''));
-  if (!Number.isFinite(amount) || amount <= 0 || !Number.isSafeInteger(Math.round(amount * 100))) return null;
-
-  const currency = detectCurrency([prefix, digits, suffix].join(' '));
-  if (currency === 'JPY' && !Number.isInteger(amount)) return null;
-  return { amount, currency };
-}
-
-function findTotal(lines) {
-  const candidates = [];
-  for (const [index, line] of lines.entries()) {
-    if (excludedTotal.test(line) || /^\s*cash\s+(?:(?:total|amount)\s+)?(?:paid|charged|tendered)\b/i.test(line)) continue;
-    const label = totalLabels.find(({ pattern }) => pattern.test(line));
-    if (!label) continue;
-
-    const match = line.match(label.pattern);
-    const before = line.slice(0, match.index);
-    const after = line.slice(match.index + match[0].length);
-    let value = parseMoney(after);
-
-    if (!value && !stripDecoration(after)) {
-      value = parseMoney(before);
-      if (!value && !stripDecoration(before)) value = parseMoney(lines[index + 1] ?? '');
-    }
-
-    if (value) candidates.push({ ...value, priority: label.priority });
-  }
-
-  if (!candidates.length) return { amount: null, currency: null };
-
-  const priority = Math.max(...candidates.map((candidate) => candidate.priority));
-  const finalists = candidates.filter((candidate) => candidate.priority === priority);
-  const amounts = new Set(finalists.map((candidate) => candidate.amount));
-  const currencies = new Set(finalists.map((candidate) => candidate.currency).filter(Boolean));
-  if (amounts.size > 1 || currencies.size > 1) return { amount: null, currency: null, ambiguous: true };
-
-  return { amount: finalists[0].amount, currency: [...currencies][0] ?? null };
-}
-
-function formatDate(year, month, day) {
-  const fullYear = Number(year) + (year.length === 2 ? 2000 : 0);
-  const monthNumber = Number(month);
-  const dayNumber = Number(day);
-  if (fullYear < 1900 || monthNumber < 1 || monthNumber > 12 || dayNumber < 1 || dayNumber > 31) return null;
-
-  const date = new Date(Date.UTC(fullYear, monthNumber - 1, dayNumber));
-  if (date.getUTCMonth() !== monthNumber - 1) return null;
-  return date.toISOString().slice(0, 10);
-}
-
-function dateFromLine(line, currency) {
-  const international = line.match(/(?<!\d)(\d{4})\s*(?:[-/.]|年)\s*(\d{1,2})\s*(?:[-/.]|月)\s*(\d{1,2})(?!\d)/);
-  if (international) return formatDate(...international.slice(1));
-
-  const japanese = line.match(/(?<!\d)(\d{2})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日/);
-  if (japanese) return formatDate(...japanese.slice(1));
-
-  const era = line.match(/(令和|平成)\s*(元|\d{1,2})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日/);
-  if (era) {
-    const eraYear = era[2] === '元' ? 1 : Number(era[2]);
-    if (!eraYear || (era[1] === '平成' && eraYear > 31)) return null;
-    const year = (era[1] === '令和' ? 2018 : 1988) + eraYear;
-    return formatDate(String(year), era[3], era[4]);
-  }
-
-  const numeric = line.match(/(?<![\d/])(\d{1,2})([-/])(\d{1,2})\2(\d{4}|\d{2})(?![\d/])/);
-  if (numeric) {
-    const [, first, , middle, last] = numeric;
-    if (currency === 'JPY' && Number(first) >= 20 && last.length === 2) {
-      return formatDate(first, middle, last);
-    }
-    const [month, day] = Number(first) > 12 ? [middle, first] : [first, middle];
-    return formatDate(last, month, day);
-  }
-
-  const monthFirst = line.match(monthFirstDate);
-  if (monthFirst) {
-    const [, month, day, year] = monthFirst;
-    return formatDate(year, monthNames.indexOf(month.slice(0, 3).toLowerCase()) + 1, day);
-  }
-
-  const dayFirst = line.match(dayFirstDate);
-  if (dayFirst) {
-    const [, day, month, year] = dayFirst;
-    return formatDate(year, monthNames.indexOf(month.slice(0, 3).toLowerCase()) + 1, day);
-  }
-
-  return null;
-}
-
-function findDate(lines, currency) {
-  const eligibleLines = lines.filter((line) => !/\b(?:expir\w*|exp\.?|valid\s+thru|valid\s+until|due\s+date|return\s+by)\b|有効期限|利用期限|支払期限/i.test(line));
-  const labeledDates = eligibleLines.filter((line) => /\bdate\b|日\s*付|日\s*時/i.test(line));
-  for (const line of [...labeledDates, ...eligibleLines]) {
-    const date = dateFromLine(line, currency);
-    if (date) return date;
-  }
-  return null;
-}
-
-export function parseReceipt(text) {
-  const lines = text.split(/\r?\n/).map(normalizeLine).filter(Boolean);
-  const normalized = lines.join('\n');
-  const total = findTotal(lines);
-  const explicitCurrency = detectCurrency(normalized);
-  const hasCurrencyMarker = japaneseCurrency.test(normalized) || usCurrency.test(normalized) || foreignCurrency.test(normalized);
-  const inferredCurrency = !hasCurrencyMarker && japaneseWriting.test(normalized) ? 'JPY' : null;
-  const foreignTotal = foreignCurrency.test(normalized) && !/\b(?:USD|JPY)\b|\bUS\s*\$|\bJP\s*¥/i.test(normalized);
-  const currency = foreignTotal ? null : total.currency ?? explicitCurrency ?? inferredCurrency;
-  const amount = currency === 'JPY' && !Number.isInteger(total.amount) ? null : total.amount;
-
-  return { amount, currency, date: findDate(lines, currency), text, ambiguous: total.ambiguous ?? false };
-}
-
-function openWorker(createWorker, oem, logger) {
+function openWorker(createWorker, languages, oem, logger) {
   let timeout;
-  let expired = false;
+  let abandoned = false;
   return new Promise((resolve, reject) => {
-    timeout = setTimeout(() => {
-      expired = true;
-      reject(new Error('The receipt scanner took too long to start.'));
-    }, 60_000);
+    const fail = (error) => {
+      abandoned = true;
+      reject(new Error(String(error)));
+    };
+    timeout = setTimeout(() => fail('The receipt scanner took too long to start.'), 60_000);
 
-    createWorker(['eng', 'jpn'], oem, {
-      logger,
-      errorHandler: (error) => reject(new Error(String(error))),
-    }).then((worker) => {
-      if (expired) {
-        void worker.terminate().catch(() => {});
-      } else {
-        resolve(worker);
-      }
+    createWorker(languages, oem, { logger, errorHandler: fail }).then((worker) => {
+      if (abandoned) void worker.terminate().catch(() => {});
+      else resolve(worker);
     }, reject);
   }).finally(() => clearTimeout(timeout));
 }
 
-async function recognizeReceipt(image, onProgress) {
-  const { createWorker, OEM, PSM } = await import('tesseract.js');
-  const worker = await openWorker(createWorker, OEM.LSTM_ONLY, onProgress);
-  try {
-    await worker.setParameters({
-      tessedit_pageseg_mode: PSM.SINGLE_BLOCK,
-      preserve_interword_spaces: '1',
-    });
-    const { data: initial } = await worker.recognize(image);
-    const parsed = parseReceipt(initial.text);
-    if (parsed.amount !== null || parsed.ambiguous) return { ...parsed, confidence: initial.confidence };
-
-    await worker.setParameters({ tessedit_pageseg_mode: PSM.AUTO });
-    const { data: alternative } = await worker.recognize(image);
-    const fallback = parseReceipt(alternative.text);
-    if (fallback.amount !== null || alternative.confidence > initial.confidence) {
-      return { ...fallback, date: fallback.date ?? parsed.date, confidence: alternative.confidence };
+function textInReadingOrder(blocks) {
+  const lines = (blocks || []).flatMap((block) =>
+    (block.paragraphs || []).flatMap((paragraph) => paragraph.lines || [])
+  ).filter((line) => line.text?.trim() && line.bbox)
+    .map(({ text, bbox }) => ({
+      text: text.trim(),
+      left: bbox.x0,
+      height: bbox.y1 - bbox.y0,
+      center: (bbox.y0 + bbox.y1) / 2,
+    })).sort((a, b) => a.center - b.center);
+  const rows = [];
+  for (const line of lines) {
+    const last = rows.at(-1);
+    if (last && Math.abs(line.center - last[0].center) <= Math.min(line.height, last[0].height) * .42) {
+      last.push(line);
+    } else {
+      rows.push([line]);
     }
-    return { ...parsed, date: parsed.date ?? fallback.date, confidence: initial.confidence };
+  }
+  return rows.map((parts) => parts.sort((a, b) => a.left - b.left).map((line) => line.text).join(' ')).join('\n');
+}
+
+function combineReadings(readings) {
+  const ranked = [...readings].sort((a, b) => {
+    const details = (result) => ['date', 'currency', 'title', 'category', 'payment']
+      .filter((key) => result[key] != null).length;
+    return (b.totalPriority || 0) - (a.totalPriority || 0) || details(b) - details(a)
+      || (b.confidence || 0) - (a.confidence || 0);
+  });
+  const totals = ranked.filter((result) => result.amount != null || result.ambiguous);
+  const priority = totals[0]?.totalPriority ?? 0;
+  const strongest = totals.filter((result) => (result.totalPriority ?? 0) === priority);
+  const amounts = new Set(strongest.map((result) => result.amount).filter((amount) => amount != null));
+  const currencies = new Set(strongest.map((result) => result.currency).filter(Boolean));
+  const ambiguous = amounts.size > 1 || currencies.size > 1 || strongest.some((result) => result.ambiguous);
+  const amount = ambiguous ? null : [...amounts][0] ?? null;
+  const currency = currencies.size > 1 ? null : [...currencies][0] ?? ranked.find((result) => result.currency)?.currency ?? null;
+  const sources = currency ? ranked.filter((result) => result.currency == null || result.currency === currency) : ranked;
+  const first = (key) => sources.find((result) => result[key])?.[key] ?? null;
+  const singleValue = (key) => {
+    const values = new Set(sources.map((result) => result[key]).filter(Boolean));
+    return values.size === 1 ? [...values][0] : null;
+  };
+  return {
+    amount, currency, ambiguous, date: singleValue('date'), title: first('title'),
+    payment: singleValue('payment'), category: singleValue('category'),
+    confidence: ranked[0].confidence, text: ranked[0].text,
+  };
+}
+
+async function recognizeReceipt(image, { currencyHint, onProgress }) {
+  const prepared = typeof document !== 'undefined' && image instanceof Blob
+    ? await prepareReceiptPhoto(image) : { primary: image, alternate: () => image, close: () => {} };
+  let worker;
+  let completed = false;
+  let phase = 0;
+  try {
+    const { createWorker, OEM, PSM } = await import('tesseract.js');
+    const japaneseFirst = ['jpn', 'eng'];
+    const englishFirst = ['eng', 'jpn'];
+    const languages = currencyHint === 'JPY' ? japaneseFirst : englishFirst;
+    const logger = (event) => {
+      if (event.status !== 'recognizing text') onProgress(event);
+      else onProgress({ ...event, progress: [0, .55, .84][phase] + event.progress * [.55, .29, .15][phase] });
+    };
+    worker = await openWorker(createWorker, languages, OEM.LSTM_ONLY, logger);
+
+    const readings = [];
+    async function read(input, mode) {
+      await worker.setParameters({ tessedit_pageseg_mode: mode, preserve_interword_spaces: '1' });
+      const { data } = await worker.recognize(input, {}, { blocks: true, text: true });
+      const layoutText = textInReadingOrder(data.blocks);
+      for (const text of new Set([data.text || '', layoutText || data.text || ''])) {
+        readings.push({ ...parseReceipt(text), confidence: data.confidence });
+      }
+      return combineReadings(readings);
+    }
+
+    let result = await read(prepared.primary, PSM.SINGLE_BLOCK);
+    const complete = result.amount != null && result.currency && result.date && result.title
+      && result.payment && (result.currency !== 'JPY' || result.category) && result.confidence >= 75;
+    if (!complete) {
+      try {
+        phase = 1;
+        const alternateLanguages = result.currency === 'USD' ? englishFirst : japaneseFirst;
+        if (alternateLanguages !== languages) await worker.reinitialize(alternateLanguages, OEM.LSTM_ONLY);
+        result = await read(prepared.alternate(), PSM.AUTO);
+        if (!result.ambiguous && (result.amount == null || !result.currency) && prepared.uncropped) {
+          phase = 2;
+          result = await read(prepared.uncropped(), PSM.SPARSE_TEXT);
+        }
+      } catch (error) {
+        if (result.amount == null && !result.title && !result.date) throw error;
+      }
+    }
+    completed = true;
+    onProgress({ status: 'recognizing text', progress: 1 });
+    return result;
   } finally {
-    await worker.terminate();
+    prepared.close();
+    if (worker) {
+      await worker.terminate().catch((error) => {
+        if (!completed) console.warn('Could not close the receipt scanner.', error);
+      });
+    }
   }
 }
 
 let scanQueue = Promise.resolve();
 
-export function scanReceipt(image, { onProgress = () => {} } = {}) {
-  const scan = scanQueue.then(() => recognizeReceipt(image, onProgress));
+export function scanReceipt(image, { currencyHint, onProgress = () => {} } = {}) {
+  const scan = scanQueue.then(() => recognizeReceipt(image, { currencyHint, onProgress }));
   scanQueue = scan.catch(() => {});
   return scan;
 }

@@ -91,22 +91,43 @@ async function normalizePhoto(file) {
   return file.type ? file : file.slice(0, file.size, type);
 }
 
-async function imageForReading(blob) {
-  const bitmap = await createImageBitmap(blob);
-  let canvas;
-  try {
-    const ratio = Math.min(1, 3200 / Math.max(bitmap.height, bitmap.width));
-    canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(bitmap.width * ratio));
-    canvas.height = Math.max(1, Math.round(bitmap.height * ratio));
-    const context = canvas.getContext('2d', { alpha: false });
-    context.fillStyle = '#fff';
-    context.fillRect(0, 0, canvas.width, canvas.height);
-    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    return canvas;
-  } finally {
-    bitmap.close();
-  }
+function receiptFields(result) {
+  const currency = result.currency === 'JPY' || result.currency === 'USD' ? result.currency : null;
+  const amount = Number.isFinite(result.amount) && (currency !== 'JPY' || Number.isInteger(result.amount))
+    ? result.amount : null;
+  return {
+    amount,
+    currency,
+    date: result.date && result.date <= localDate() ? result.date : null,
+    title: result.title?.slice(0, 120) || null,
+    category: result.category || null,
+    payment: result.payment || null,
+  };
+}
+
+function receiptReview(fields, ambiguous) {
+  if (ambiguous) return 'The scan found conflicting totals. Compare them with the receipt.';
+  if (fields.amount == null) return 'Check the photo and enter the total paid.';
+  if (!fields.currency) return 'Confirm the currency and total paid.';
+  if (!fields.date) return 'Check the purchase date.';
+  return '';
+}
+
+function sameReceiptDetails(left, right) {
+  return left.amount === right.amount && left.currency === right.currency && left.date === right.date
+    && (left.title || '') === (right.title || '') && (left.category || '') === (right.category || '')
+    && (left.payment || '') === (right.payment || '');
+}
+
+async function readReceiptPhoto(receipt, entry, onProgress) {
+  const photo = await receipt(entry);
+  const { scanReceipt } = await import('./receipt.js');
+  return scanReceipt(photo, {
+    currencyHint: entry.currency,
+    onProgress: ({ status, progress }) => {
+      if (status === 'recognizing text') onProgress(Math.round(progress * 100));
+    },
+  });
 }
 
 function useReceiptReading(ledger, online) {
@@ -123,32 +144,38 @@ function useReceiptReading(ledger, online) {
 
     const read = async () => {
       try {
-        const blob = await receipt(entry);
-        const image = await imageForReading(blob);
-        const { scanReceipt } = await import('./receipt.js');
-        const scanned = await scanReceipt(image, { onProgress: ({ status, progress: value }) => {
-          if (status === 'recognizing text') setProgress({ key, percent: Math.round(value * 100) });
-        } });
-        const amount = scanned.amount;
-        const date = scanned.date && scanned.date <= localDate() ? scanned.date : null;
+        const result = await readReceiptPhoto(receipt, entry, (percent) => setProgress({ key, percent }));
+        const fields = receiptFields(result);
         await update(entry.id, (current) => {
           if (current?.deleted || current?.scanState !== 'queued') return null;
-          const currency = scanned.currency || current.currency;
-          const hasTotal = amount != null && (currency !== 'JPY' || Number.isInteger(amount));
-          const posted = Boolean(hasTotal && scanned.currency && (date || currency === 'USD'));
-          const review = !hasTotal ? 'Check the photo and enter the total paid.'
-            : !scanned.currency ? 'Confirm the currency and total paid.'
-            : !date ? 'Check the purchase date.' : '';
+          if (current.checkedAt || current.scanCompletedBy === 'manual') {
+            return { ...current, scanState: 'done' };
+          }
+          const posted = Boolean(fields.amount != null && fields.currency && (fields.date || fields.currency === 'USD'));
+          const review = receiptReview(fields, result.ambiguous);
+          const metadata = {
+            title: current.title || fields.title || '',
+            category: current.category || fields.category || '',
+            payment: current.payment || fields.payment || '',
+          };
+          if (current.status === 'posted' && !posted) {
+            return { ...current, ...metadata, scanState: 'done', review };
+          }
+          const currency = fields.currency || current.currency;
+          const date = fields.date || current.date;
+          const fxRate = currency === 'JPY' && current.currency === 'JPY' && date === current.date ? current.fxRate : null;
+          const usdCents = posted && currency === 'USD' ? Math.round(fields.amount * 100)
+            : posted && fxRate ? Math.round(fields.amount * fxRate * 100) : null;
           return createExpense({
-            ...current, date: date || current.date, currency, amount: hasTotal ? amount : null,
+            ...current, ...metadata, date, currency, amount: fields.amount, usdCents,
+            fxRate, fxDate: fxRate ? current.fxDate : null,
             status: posted ? 'posted' : 'draft', review, scanState: 'done', scanCompletedBy: 'ocr',
-            usdCents: posted && currency === 'USD' ? Math.round(amount * 100) : null,
           });
         });
       } catch (error) {
         console.warn('Receipt could not be read.', error);
         await update(entry.id, (current) => current?.scanState === 'queued' && !current.deleted ? {
-          ...current, scanState: 'error', review: 'Photo saved. Enter the total or try reading it again.',
+          ...current, scanState: 'error', review: 'Photo saved. Enter the details or try reading it again.',
         } : null).catch(console.error);
       } finally {
         work.current = null;
@@ -159,7 +186,6 @@ function useReceiptReading(ledger, online) {
   }, [expenses, online, progress, receipt, scope, update]);
   return progress;
 }
-
 function usePendingRates(ledger, online) {
   const { expenses, scope, update } = ledger;
   const attempts = useRef(new Map());
@@ -235,6 +261,8 @@ function App() {
   const [formBusy, setFormBusy] = useState(false);
   const [formError, setFormError] = useState('');
   const [install, setInstall] = useState(null);
+  const [retryReading, setRetryReading] = useState(null);
+  const retryJob = useRef(null);
   const returnPage = useRef('activity');
   const camera = useRef(null);
   const picker = useRef(null);
@@ -243,6 +271,10 @@ function App() {
   const { expenses, update, remove } = ledger;
   const progress = useReceiptReading(ledger, online && authReady);
   usePendingRates(ledger, online && authReady);
+  useEffect(() => {
+    setRetryReading(null);
+    return () => { retryJob.current = null; };
+  }, [page, ledger.scope]);
 
   useEffect(() => {
     let active = true;
@@ -291,8 +323,8 @@ function App() {
     try {
       const receipt = await normalizePhoto(file);
       const entry = createExpense({
-        date: localDate(), currency, receipt, status: 'draft', scanState: 'queued',
-        review: 'Receipt saved. The total will be read when connected.',
+        date: localDate(), currency, receipt, status: 'draft', scanState: 'queued', checkedAt: null,
+        review: 'Receipt saved. The details will be read when connected.',
       });
       const saved = await update(entry.id, () => entry);
       if (!saved) throw new Error('Your account changed while saving. Choose the photo again.');
@@ -309,7 +341,7 @@ function App() {
   const editing = page === 'new' || Boolean(expenseId);
   const entry = expenses.find((item) => item.id === expenseId);
 
-  const saveForm = async (values) => {
+  const saveForm = async (values, { check = false } = {}) => {
     setFormBusy(true);
     setFormError('');
     try {
@@ -324,14 +356,20 @@ function App() {
         const fxRate = values.currency === 'JPY' && keepRate ? latest.fxRate : null;
         const usdCents = values.currency === 'USD' ? Math.round(amount * 100)
           : (fxRate ? Math.round(amount * fxRate * 100) : null);
+        const title = values.title.trim();
+        let checkedAt = latest?.checkedAt;
+        if (latest?.receipt || latest?.receiptPath) {
+          if (check) checkedAt = new Date().toISOString();
+          else if (!sameReceiptDetails(latest, { ...values, title, amount })) checkedAt = null;
+        }
         return createExpense({
-          ...fresh, ...latest, ...values, title: values.title.trim(), note: values.note.trim(),
+          ...fresh, ...latest, ...values, title, note: values.note.trim(), checkedAt,
           amount, usdCents, fxRate, fxDate: fxRate ? latest.fxDate : null,
           status: 'posted', review: '', scanState: 'done', scanCompletedBy: 'manual',
         });
       });
       if (!saved) throw new Error('This expense changed before it could be saved.');
-      notify('Expense saved.');
+      notify(check ? 'Expense saved and marked checked.' : 'Expense saved.');
       navigate(returnPage.current);
     } catch (error) {
       setFormError(error.message || 'Could not save this expense.');
@@ -353,16 +391,61 @@ function App() {
     }
   };
 
-  const retryScan = async (id) => {
+  const setChecked = async (checked) => {
+    if (!entry) return;
+    setFormBusy(true);
+    setFormError('');
     try {
-      await update(id, (current) => current && !current.deleted ? {
-        ...current, scanState: 'queued', review: 'Reading the receipt. You can also enter the total below.',
-      } : null);
+      const saved = await update(entry.id, (current) => {
+        if (!current || current.deleted || (!current.receipt && !current.receiptPath)) return null;
+        if (!checked) return { ...current, checkedAt: null };
+        if (current.status !== 'posted' || current.amount == null || !sameReceiptDetails(current, entry)) return null;
+        return {
+          ...current, checkedAt: new Date().toISOString(), review: '', scanState: 'done', scanCompletedBy: 'manual',
+        };
+      });
+      if (!saved) throw new Error('The expense changed. Check the current details before marking it checked.');
     } catch (error) {
-      fail(error.message || 'Could not read this receipt.');
+      setFormError(error.message || 'Could not change the receipt status.');
+    } finally {
+      setFormBusy(false);
     }
   };
 
+  const retryScan = async (id) => {
+    if (entry?.id !== id || retryJob.current) return;
+    if (!online) {
+      setFormError('Connect to the internet to read the receipt again.');
+      return;
+    }
+    const job = {};
+    retryJob.current = job;
+    setFormError('');
+    setRetryReading({ percent: 0 });
+    try {
+      const result = await readReceiptPhoto(ledger.receipt, entry, (percent) => {
+        if (retryJob.current === job) setRetryReading({ percent });
+      });
+      if (retryJob.current !== job) return;
+      const fields = receiptFields(result);
+      const suggestion = Object.fromEntries(Object.entries(fields).filter(([key, value]) =>
+        value != null && value !== entry[key] && (key !== 'currency' || fields.amount != null || entry.amount == null)
+      ));
+      const review = receiptReview(fields, result.ambiguous);
+      suggestion.message = Object.keys(suggestion).length
+        ? (review ? review + ' ' : '') + 'Save to apply the suggested details.'
+        : review || 'The scan matches the saved details.';
+      setRetryReading({ suggestion });
+    } catch (error) {
+      console.warn('Receipt could not be read.', error);
+      if (retryJob.current === job) {
+        setRetryReading(null);
+        setFormError('Could not read the photo. Try again or enter the details.');
+      }
+    } finally {
+      if (retryJob.current === job) retryJob.current = null;
+    }
+  };
   const currencyChange = (next) => {
     setCurrency(next);
     try { localStorage.setItem('outlay-currency', next); } catch { /* Current session can still use it. */ }
@@ -409,8 +492,9 @@ function App() {
             setInstall(null);
           }} smallScreen={window.innerWidth <= 700} />}
         {editing && (entry || page === 'new' ? <ExpenseEditor key={entry?.id || 'new'} entry={entry} defaultCurrency={currency}
-          onSave={saveForm} onClose={() => navigate(returnPage.current)} onDelete={removeEntry} onRetryScan={retryScan}
-          readReceipt={ledger.receipt} scanProgress={progress?.key === ledger.scope + '/' + entry?.id ? progress.percent : null}
+          onSave={saveForm} onSetChecked={setChecked} onClose={() => navigate(returnPage.current)} onDelete={removeEntry} onRetryScan={retryScan}
+          readReceipt={ledger.receipt} scanSuggestion={retryReading?.suggestion}
+          scanProgress={retryReading?.percent ?? (progress?.key === ledger.scope + '/' + entry?.id ? progress.percent : null)}
           busy={formBusy} error={formError} /> : <div className="panel missing-entry"><p>Expense unavailable.</p>
           <button className="text-button" onClick={() => showActivity()}>Back to activity <ArrowUpRight size={15} /></button></div>)}
       </>}

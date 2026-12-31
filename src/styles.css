@@ -199,6 +199,16 @@ svg { flex-shrink: 0; vertical-align: middle; }
 .amount-pending { color: #72572a; }
 .review-dot { width: 6px; height: 6px; display: inline-block; background: #a7833d; border-radius: 50%; margin-left: 6px; vertical-align: 1px; }
 .list-mobile-date { display: none; }
+.receipt-status {
+  display: inline-flex; align-items: center; gap: 3px; white-space: nowrap;
+  padding: 1px 5px; border-radius: 4px; font-size: 11px; font-weight: 650; line-height: 1.35;
+}
+.entry-description .receipt-status { margin-left: 5px; }
+.receipt-status-checked { color: #254a35; background: #e5ecdd; }
+.receipt-status-unchecked { color: #654c24; background: #f1ead3; }
+.receipt-check-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.receipt-check-row .receipt-status { padding: 4px 7px; font-size: 12px; }
+.activity-status { flex-wrap: wrap; }
 .empty-list {
   border-top: 1px solid var(--line); display: flex; align-items: center; gap: 10px;
   min-height: 73px; padding: 12px 18px; color: var(--muted); font-size: 13px;
