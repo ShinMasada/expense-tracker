@@ -105,11 +105,12 @@ function receiptFields(result) {
   };
 }
 
-function receiptReview(fields, { ambiguous }) {
+function receiptReview(fields, { ambiguous, totalEvidence }) {
   if (ambiguous) return 'The scan found conflicting totals. Compare them with the receipt.';
   if (fields.amount == null) return 'Outlay could not verify the total. Check the photo and enter the amount paid.';
   if (!fields.currency) return 'Confirm the currency and total paid.';
   if (!fields.date) return 'Check the purchase date.';
+  if (totalEvidence === 'suggested') return 'Confirm the suggested total against the receipt.';
   return '';
 }
 
@@ -119,11 +120,12 @@ function sameReceiptDetails(left, right) {
     && (left.payment || '') === (right.payment || '');
 }
 
-async function readReceiptPhoto(receipt, entry, onProgress) {
+async function readReceiptPhoto(receipt, entry, onProgress, angle = 0) {
   const photo = await receipt(entry);
   const { scanReceipt } = await import('./receipt.js');
   return scanReceipt(photo, {
     currencyHint: entry.currency,
+    angle,
     onProgress: ({ status, progress }) => {
       if (status === 'recognizing text') onProgress(Math.round(progress * 100));
     },
@@ -412,7 +414,7 @@ function App() {
     }
   };
 
-  const retryScan = async (id) => {
+  const retryScan = async (id, angle = 0) => {
     if (entry?.id !== id || retryJob.current) return;
     if (!online) {
       setFormError('Connect to the internet to read the receipt again.');
@@ -425,7 +427,7 @@ function App() {
     try {
       const result = await readReceiptPhoto(ledger.receipt, entry, (percent) => {
         if (retryJob.current === job) setRetryReading({ percent });
-      });
+      }, angle);
       if (retryJob.current !== job) return;
       const fields = receiptFields(result);
       const suggestion = Object.fromEntries(Object.entries(fields).filter(([key, value]) =>

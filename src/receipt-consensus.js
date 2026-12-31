@@ -1,4 +1,19 @@
 const sourceStrength = { paddle: 1, tesseract: 0 };
+const currencyRank = { amount: 4, address: 3, printed: 2, locale: 1 };
+
+function currencyFrom(readings) {
+  const currencies = new Set();
+  let rank = 0;
+  for (const reading of readings) {
+    if (!reading.currency) continue;
+    const weight = currencyRank[reading.currencyEvidence] ?? 1;
+    if (weight < rank) continue;
+    if (weight > rank) currencies.clear();
+    rank = weight;
+    currencies.add(reading.currency);
+  }
+  return { currency: currencies.size === 1 ? [...currencies][0] : null, rank, conflicting: currencies.size > 1 };
+}
 
 function groupTotals(readings) {
   const groups = new Map();
@@ -10,7 +25,7 @@ function groupTotals(readings) {
   }
 
   return Array.from(groups.values(), (group) => {
-    const currencies = new Set(group.sightings.map(({ currency }) => currency).filter(Boolean));
+    const currency = currencyFrom(group.sightings);
     const printed = group.sightings.some(({ totalEvidence, totalConfidence }) =>
       totalEvidence === 'corroborated' && totalConfidence >= .61);
     const independent = new Set(group.sightings.map(({ source }) => source)).size > 1;
@@ -19,10 +34,9 @@ function groupTotals(readings) {
     const repeated = new Set(clear.map(({ pass }) => pass)).size > 1;
     const clearPaddle = clear.some(({ source, totalConfidence, explicitTotal }) =>
       source === 'paddle' && totalConfidence >= .92 && explicitTotal);
-    const conflicting = currencies.size > 1;
-    const rank = conflicting ? 0 : printed ? 4 : independent ? 3 : repeated ? 2 : clearPaddle ? 1 : 0;
+    const rank = currency.conflicting ? 0 : printed ? 4 : independent ? 3 : repeated ? 2 : clearPaddle ? 1 : 0;
     return {
-      ...group, rank, conflicting, currency: currencies.size === 1 ? [...currencies][0] : null,
+      ...group, rank, currency: currency.currency, currencyRank: currency.rank, conflicting: currency.conflicting,
       priority: Math.max(...group.sightings.map(({ totalPriority }) => totalPriority || 0)),
     };
   }).sort((a, b) => b.rank - a.rank || b.priority - a.priority);
@@ -71,23 +85,32 @@ export function combineReceiptReadings(readings) {
     ))
   ));
   const hadConflict = best.some(({ ambiguous }) => ambiguous);
-  const confident = first?.rank >= 3 && !disagreement && !(first.rank < 4 && hadConflict);
-  const currencyValues = new Set(best.map(({ currency }) => currency).filter(Boolean));
-  const currency = first?.currency || (currencyValues.size === 1 ? [...currencyValues][0] : null);
-  const related = currency ? best.filter((reading) => !reading.currency || reading.currency === currency) : best;
+  const documentCurrency = currencyFrom(best);
+  const currency = documentCurrency.rank > (first?.currencyRank || 0) || !first
+    ? documentCurrency.currency : first.currency;
+  const plausible = first && (currency !== 'JPY' || Number.isInteger(first.amount));
+  const strongerUnresolved = plausible && best.some((reading) => reading.ambiguous
+    && reading.totalCandidates?.some((candidate) =>
+      candidate.explicit && candidate.priority > first.priority && candidate.amount !== first.amount));
+  const confident = plausible && first.rank >= 3 && !disagreement && !(first.rank < 4 && strongerUnresolved);
+  const suggested = plausible && first.rank === 2 && currency && !disagreement && !hadConflict
+    && first.sightings.some((reading) => reading.date && reading.title && reading.explicitTotal
+      && reading.currency === currency && reading.totalConfidence >= .87);
+  const related = currency ? best.filter((reading) => !reading.currency || reading.currency === currency
+    || (currencyRank[reading.currencyEvidence] ?? 1) < documentCurrency.rank) : best;
   const unique = (key) => {
     const values = new Set(related.map((reading) => reading[key]).filter(Boolean));
     return values.size === 1 ? [...values][0] : null;
   };
 
   return {
-    amount: confident ? first.amount : null,
+    amount: confident || suggested ? first.amount : null,
     currency,
     date: unique('date'),
     title: merchantName(related),
     payment: unique('payment'),
     category: unique('category'),
     ambiguous: Boolean(!confident && (disagreement || hadConflict || alternatives.length || first?.conflicting)),
-    totalEvidence: confident ? 'confirmed' : first ? 'weak' : null,
+    totalEvidence: confident ? 'confirmed' : suggested ? 'suggested' : first ? 'weak' : null,
   };
 }

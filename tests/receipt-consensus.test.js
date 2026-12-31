@@ -55,3 +55,20 @@ test('a repeated reading from one engine does not verify an isolated total', () 
   assert.equal(result.amount, null);
   assert.equal(result.totalEvidence, 'weak');
 });
+
+
+test('prefers grounded currency at the same price over noisy language inference', () => {
+  const a = { ...reading('TOTAL 18.25', 'paddle', 'paddle-full'), currency: 'JPY', currencyEvidence: 'locale' };
+  const b = reading('MERCURY MARKET\nFLORENCE SC 29505\nTOTAL 18.25', 'tesseract', 'tesseract-full');
+  const result = combineReceiptReadings([a, b]);
+  assert.equal(result.amount, 18.25);
+  assert.equal(result.currency, 'USD');
+});
+
+test('a repeated strong proposal with receipt metadata still needs review', () => {
+  const a = reading('HARBOR MARKET\nDate 02/01/2025\nTOTAL $18.25', 'paddle', 'paddle-full');
+  const b = reading('HARBOR MARKET\nDate 02/01/2025\nTOTAL $18.25', 'paddle', 'paddle-detail');
+  const result = combineReceiptReadings([a, b]);
+  assert.equal(result.amount, 18.25);
+  assert.equal(result.totalEvidence, 'suggested');
+});

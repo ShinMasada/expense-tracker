@@ -279,3 +279,179 @@ test('uses the matching printed website to trim noise from a clearly read mercha
   assert.equal(unrelated.title, 'Harbor Cafe');
   assert.equal(unrelated.titleEvidence, 'header');
 });
+
+test('reads a pretax and point ledger around the payable Japanese total', () => {
+  const parsed = parseReceipt([
+    '電子マネー',
+    '2025年3月14日',
+    '青葉食品',
+    '税抜合計 1500',
+    '消費税 150',
+    '税込合計 1650',
+    'ポイント金額 8380',
+  ].join('\n'));
+  assert.equal(parsed.title, '青葉食品');
+  assert.equal(parsed.date, '2025-03-14');
+  assert.equal(parsed.currency, 'JPY');
+  assert.equal(parsed.amount, 1650);
+  assert.equal(parsed.totalPriority, 4);
+  assert.equal(parsed.totalEvidence, 'labeled');
+});
+
+test('grounds a bare amount in receipt arithmetic before accepting it', () => {
+  assert.equal(parseReceipt('青葉商店\n領収証\n金額 ¥1,800').amount, null);
+  const parsed = parseReceipt('青葉商店\n小計 ¥1,800\n消費税 ¥180\n金額 ¥1,980');
+  assert.equal(parsed.amount, 1980);
+  assert.equal(parsed.totalEvidence, 'corroborated');
+});
+
+test('matches price-column fragments using their physical rows', () => {
+  const box = (text, x, y, width = 55) => ({ text, x, y, width, height: 14 });
+  const rows = [
+    { text: 'Oak Bakery' },
+    { text: 'Subtotal', segments: [box('Subtotal', 20, 100)] },
+    { text: 'Local Tax', segments: [box('Local Tax', 20, 122)] },
+    { text: 'Grand Total', segments: [box('Grand Total', 20, 144)] },
+    { text: '$14.75', segments: [box('$14.75', 205, 145)] },
+    { text: '$13.50', segments: [box('$13.50', 205, 101)] },
+    { text: '$1.25', segments: [box('$1.25', 205, 123)] },
+  ];
+  const text = rows.map((row) => row.text).join('\n');
+  const parsed = parseReceipt(text, { rows });
+  assert.equal(parsed.amount, 14.75);
+  assert.equal(parsed.totalEvidence, 'corroborated');
+  assert.equal(parsed.totalCandidates.find((candidate) => candidate.kind === 'grand').lineIndex, 3);
+});
+
+
+test('prefers the prominent header and joins a visually matched merchant suffix', () => {
+  const rows = [
+    { text: 'City Center', height: 10 },
+    { text: 'Harbor', height: 29 },
+    { text: 'Bakery', height: 28 },
+    { text: '20 Shore Street', height: 10 },
+    { text: '2026/12/01', height: 10 },
+    { text: 'Total: $18.50', height: 15 },
+  ];
+  const parsed = parseReceipt(rows.map(({ text }) => text).join('\n'), { rows });
+  assert.equal(parsed.title, 'Harbor Bakery');
+  assert.equal(parsed.titleLineIndex, 1);
+});
+
+
+test('does not reuse one price on two closely spaced label rows', () => {
+  const rows = [
+    { text: 'Tax', segments: [{ text: 'Tax', x: 20, y: 100, width: 32, height: 14 }] },
+    { text: 'Total', segments: [{ text: 'Total', x: 20, y: 112, width: 32, height: 14 }] },
+    { text: '$1.00', segments: [{ text: '$1.00', x: 200, y: 104, width: 36, height: 14 }] },
+  ];
+  const parsed = parseReceipt(rows.map(({ text }) => text).join('\n'), { rows });
+  assert.equal(parsed.totalCandidates.filter(({ amount }) => amount === 1).length, 1);
+});
+
+
+test('confirms the Japanese gross total across a coupon and QR tender', () => {
+  const receipt = '山吹商店\n発行日時: 26年09月19日\n合計 ¥460\nクーポン利用 ¥160\nコード決済 ¥300\nご利用額 ¥300\n10%対象計 ¥460';
+  const parsed = parseReceipt(receipt);
+  assert.equal(parsed.date, '2026-09-19');
+  assert.equal(parsed.amount, 460);
+  assert.equal(parsed.totalEvidence, 'corroborated');
+  assert.equal(parseReceipt('山吹商店\nクーポン利用 ¥160\nコード決済 ¥300').amount, null);
+});
+
+test('keeps a card-specific paid subtotal below the printed split-tender total', () => {
+  const parsed = parseReceipt('Corner Grocery\nGrand Total $25.50\nCash $5.00\nVisa Total $20.50');
+  assert.equal(parsed.amount, 25.5);
+  assert.equal(parsed.totalEvidence, 'corroborated');
+});
+
+
+test('reads the yen total after an inline item count and before an included tax breakdown', () => {
+  const parsed = parseReceipt('うぐいす薬局\n小計 ￥752\n(税合計 ￥60)\n合計/ 6点 ￥812\n(消費税等 ￥60)');
+  assert.equal(parsed.amount, 812);
+  assert.equal(parsed.totalEvidence, 'corroborated');
+  assert.equal(parseReceipt('うぐいす薬局\n合計 1点 ￥520\n(内消費税等 ￥47)\n現金お預り ￥520').amount, 520);
+});
+
+test('reads a parking fee total before the inserted cash and zero change', () => {
+  const parsed = parseReceipt('駅前駐車場\n駐車料金(一般) 600円\n割引 (サービス4) 1枚 200円引\n料金計 400円\n投入現金 400円\n釣銭額 0円');
+  assert.equal(parsed.amount, 400);
+  assert.equal(parsed.totalEvidence, 'corroborated');
+});
+
+
+test('restores the reading order when near-vertical boxes were returned as one row', () => {
+  const segments = [
+    { text: 'お釣り ¥580', x: 24 },
+    { text: '合計 ¥1,420', x: 42 },
+    { text: '消費税 ¥120', x: 60 },
+    { text: '小計 ¥1,300', x: 78 },
+    { text: '2025/09/19 14:18', x: 96 },
+    { text: 'こもれび商店', x: 114 },
+  ].map((segment) => ({ ...segment, y: 24, width: 12, height: 150 }));
+  const text = segments.map(({ text }) => text).join(' ');
+  const parsed = parseReceipt(text, { rows: [{ text, segments }] });
+  assert.equal(parsed.amount, 1420);
+  assert.equal(parsed.title, 'こもれび商店');
+  assert.equal(parsed.date, '2025-09-19');
+  assert.equal(parsed.totalEvidence, 'corroborated');
+  assert.ok(parsed.totalCandidates.every(({ lineIndex }) => lineIndex === 0));
+});
+
+
+test('infers a US receipt currency from a printed state and ZIP before reading symbol-free totals', () => {
+  const parsed = parseReceipt('Valley Grocery\nMESA, AZ 85201\nSubtotal 121.92\nTotal Tax .00\nTotal 121.92\nCash TEND 130.00\nChange Due 8.08');
+  assert.equal(parsed.totalEvidence, 'corroborated');
+  assert.equal(parsed.currency, 'USD');
+  assert.equal(parsed.amount, 121.92);
+  assert.equal(parsed.payment, 'cash');
+  assert.equal(parseReceipt('Valley Grocery\nSTORE REF XY 85201\nSubtotal 50.00\nTotal 50.00').currency, null);
+  assert.equal(parseReceipt('Valley Grocery\nMESA, AZ 85201\nAUD 15.00\nTOTAL 15.00').currency, null);
+});
+
+test('does not treat a pretax product sum or a parenthesized tax sum as the final charge', () => {
+  const discount = parseReceipt('駅前売店\n(商品合計 ￥233)\n(値引合計 -50)\n合計 ￥183\n(内消費税等 ￥16)');
+  assert.equal(discount.amount, 183);
+  assert.equal(discount.totalEvidence, 'corroborated');
+
+  const tax = parseReceipt('青葉ストア\n商品 ￥118\n値引 -8\n小計/6点 ￥912\n8%外税 ￥72\n(税合計 ￥72)\n合計 ￥984');
+  assert.equal(tax.amount, 984);
+  assert.equal(tax.totalEvidence, 'corroborated');
+});
+
+
+test('prefers a US address to a stray OCR kana without guessing currency from the kana alone', () => {
+  const receipt = 'Valley Grocery\nMESA, AZ 85201\nSubtotal 121.92\nべ\nTotal Tax .00\nTotal 121.92\nCash TEND 130.00\nChange Due 8.08';
+  const parsed = parseReceipt(receipt);
+  assert.equal(parsed.amount, 121.92);
+  assert.equal(parsed.currency, 'USD');
+  assert.equal(parsed.currencyEvidence, 'address');
+  assert.equal(parseReceipt('Valley Grocery\nべ\nTotal 121.92').currency, null);
+  assert.equal(parseReceipt('駅前商店\n合計 1410').currency, 'JPY');
+  assert.equal(parseReceipt('駅前商店\n合計 1410').currencyEvidence, 'locale');
+  assert.equal(parseReceipt('西東京青果店\n国産甘柿\nTotal 1410').currency, 'JPY');
+});
+
+test('distinguishes printed tender currency from currency explicitly on the winning amount', () => {
+  const receipt = 'Harbor Grocery\nPORTLAND, OR 97203\nMILK $2.50\nTOTAL 16.75';
+  assert.equal(parseReceipt(receipt).currencyEvidence, 'printed');
+  const charge = parseReceipt(receipt.replace('TOTAL 16.75', 'TOTAL $16.75'));
+  assert.equal(charge.currencyEvidence, 'amount');
+  const japanese = parseReceipt('駅前商店\n合計 ¥1410');
+  assert.equal(japanese.currency, 'JPY');
+  assert.equal(japanese.currencyEvidence, 'amount');
+  const international = parseReceipt('Valley Grocery\nMESA, AZ 85201\nAUD 15.00\nTOTAL 15.00');
+  assert.equal(international.currency, null);
+  assert.equal(international.currencyEvidence, null);
+});
+
+
+test('confirms a labeled final total when it exactly matches the only printed cash payment', () => {
+  assert.equal(parseReceipt('Pine Grocery\nTOTAL $51.82\nCASH $51.82').totalEvidence, 'corroborated');
+  assert.equal(parseReceipt('Pine Grocery\nCASH $51.82').amount, null);
+  assert.equal(parseReceipt('Pine Grocery\nTOTAL $51.82\nCASH $51.82\nVISA CREDIT').totalEvidence, 'labeled');
+  assert.equal(parseReceipt('Pine Grocery\nTOTAL $51.82\nCASH $51.82\nCHANGE DUE $1.82').totalEvidence, 'labeled');
+  assert.equal(parseReceipt('Pine Grocery\nTOTAL $51.82\nCASH $51.82\nCHANGE DUE ?').totalEvidence, 'labeled');
+  assert.equal(parseReceipt('Pine Grocery\nTOTAL $51.82\nCASH $51.82\n(CHANGE DUE $1.82)').totalEvidence, 'labeled');
+  assert.equal(parseReceipt('Pine Grocery\nTOTAL $51.82\nCASH $51.82\nCHANGE DUE $0.00\nPayPay $10.00').totalEvidence, 'labeled');
+});

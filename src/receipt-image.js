@@ -60,10 +60,68 @@ function fitEdge(edges, start, end, extent) {
   return Math.abs(slope) <= .72 && inliers.length >= samples.length * .7 ? { slope, offset } : null;
 }
 
-function findCorners(bounds, width, height) {
+function orientedComponent(bounds, width, height) {
+  const points = bounds.indices;
+  let sumX = 0;
+  let sumY = 0;
+  let sumXX = 0;
+  let sumYY = 0;
+  let sumXY = 0;
+  for (const index of points) {
+    const x = index % width;
+    const y = Math.floor(index / width);
+    sumX += x;
+    sumY += y;
+    sumXX += x * x;
+    sumYY += y * y;
+    sumXY += x * y;
+  }
+  const xx = sumXX - sumX * sumX / points.length;
+  const yy = sumYY - sumY * sumY / points.length;
+  const xy = sumXY - sumX * sumY / points.length;
+  const spread = Math.hypot(xx - yy, 2 * xy);
+  if (spread < (xx + yy) * .43) return null;
+  const axis = Math.atan2(2 * xy, xx - yy) / 2;
+  const rotation = axis >= 0 ? Math.PI / 2 - axis : -Math.PI / 2 - axis;
+  if (Math.abs(rotation) < .145) return null;
+
+  // Fit edges in the paper's axes and map the corners back to the original photo.
+  // This avoids an intermediate resample before the perspective correction.
+  const cos = Math.cos(rotation);
+  const sin = Math.sin(rotation);
+  const extent = Math.ceil(Math.hypot(width, height)) * 2;
+  const origin = extent / 2;
+  const indices = new Int32Array(points.length);
+  let top = extent;
+  let left = extent;
+  let right = -1;
+  let bottom = -1;
+  for (let i = 0; i < points.length; i++) {
+    const x = points[i] % width;
+    const y = Math.floor(points[i] / width);
+    const px = Math.round(cos * x - sin * y + origin);
+    const py = Math.round(sin * x + cos * y + origin);
+    indices[i] = py * extent + px;
+    left = Math.min(left, px);
+    right = Math.max(right, px);
+    top = Math.min(top, py);
+    bottom = Math.max(bottom, py);
+  }
+  // Sparse light areas can be glare or tabletop features, not a tilted receipt.
+  if (points.length / ((right - left + 1) * (bottom - top + 1)) < .57) return null;
+  const input = { left, right, top, bottom, indices };
+  const fromPaper = ([x, y]) => [
+    Math.max(0, Math.min(width - 1, cos * (x - origin) + sin * (y - origin))),
+    Math.max(0, Math.min(height - 1, -sin * (x - origin) + cos * (y - origin))),
+  ];
+  const { corners } = findOutline(input, extent, extent);
+  return { rotation: rotation * 180 / Math.PI, corners: corners?.map(fromPaper) };
+}
+
+function findOutline(bounds, width, height) {
   const boxWidth = bounds.right - bounds.left + 1;
   const boxHeight = bounds.bottom - bounds.top + 1;
-  if (boxHeight < 1.25 * boxWidth) return null;
+  if (boxHeight < .85 * boxWidth) return {};
 
   const leftAtRow = new Int32Array(height).fill(width);
   const rightAtRow = new Int32Array(height).fill(-1);
@@ -83,7 +141,10 @@ function findCorners(bounds, width, height) {
   const end = bounds.bottom - boxHeight * .12;
   const left = fitEdge(leftAtRow, start, end, width);
   const right = fitEdge(rightAtRow, start, end, width);
-  if (!left || !right) return null;
+  if (!left || !right) return {};
+
+  const sides = { left, right, top: bounds.top, bottom: bounds.bottom };
+  if (boxHeight < 1.05 * boxWidth) return { sides };
 
   function endEdge(edge, y) {
     const from = left.offset + left.slope * y;
@@ -102,14 +163,15 @@ function findCorners(bounds, width, height) {
     return [Math.max(0, Math.min(width - 1, x)), Math.max(0, Math.min(height - 1, y))];
   }
   const corners = [intersect(left, top), intersect(right, top), intersect(left, bottom), intersect(right, bottom)];
-  if (corners.some((point) => !point)) return null;
+  if (corners.some((point) => !point)) return { sides };
   const [tl, tr, bl, br] = corners;
   if (tr[0] - tl[0] < boxWidth * .42 || br[0] - bl[0] < boxWidth * .42
-      || bl[1] - tl[1] < boxHeight * .75 || br[1] - tr[1] < boxHeight * .75) return null;
-  return corners;
+      || bl[1] - tl[1] < boxHeight * .75 || br[1] - tr[1] < boxHeight * .75) return { sides };
+  return { sides, corners };
 }
 
-function paperBounds(photo) {
+
+function paperBounds(photo, minimum = 125) {
   const scale = analysisSize / Math.max(photo.width, photo.height);
   const { canvas, context } = canvasAt(photo.width * scale, photo.height * scale);
   const { width, height } = canvas;
@@ -122,7 +184,7 @@ function paperBounds(photo) {
     const green = pixels[color + 1];
     const blue = pixels[color + 2];
     const brightness = (red + 2 * green + blue) / 4;
-    if (brightness >= 125 && green >= .83 * red && blue >= .7 * red
+    if (brightness >= minimum && green >= .83 * red && blue >= .7 * red
       && Math.max(red, green, blue) - Math.min(red, green, blue) <= 65) mask[index] = 1;
   }
 
@@ -159,18 +221,30 @@ function paperBounds(photo) {
     const boxWidth = right - left + 1;
     const boxHeight = bottom - top + 1;
     const density = size / (boxWidth * boxHeight);
-    if (size < mask.length * .065 || density < .49 || Math.max(boxWidth, boxHeight) < analysisSize * .4
+    if (size < mask.length * .05 || density < .22 || Math.max(boxWidth, boxHeight) < analysisSize * .32
       || Math.min(boxWidth, boxHeight) < 32 || size <= (best?.size || 0)) continue;
-    best = { left, right, top, bottom, size, indices: queue.slice(0, size) };
+    const candidate = { left, right, top, bottom, size, indices: queue.slice(0, size) };
+    if (density < .49 || size < mask.length * .065) {
+      const oriented = orientedComponent(candidate, width, height);
+      if (!oriented?.corners) continue;
+      candidate.oriented = oriented;
+    }
+    best = candidate;
   }
 
-  if (!best || (best.right - best.left > width * .95 && best.bottom - best.top > height * .95)) return null;
-  const corners = findCorners(best, width, height);
-  const pad = Math.max(3, Math.round(Math.min(best.right - best.left, best.bottom - best.top) * .07));
+  if (!best) return minimum === 125 ? paperBounds(photo, 101) : null;
+  if (best.right - best.left > width * .95 && best.bottom - best.top > height * .95 && !best.oriented) return null;
+  const oriented = best.oriented || orientedComponent(best, width, height);
+  const outline = findOutline(best, width, height);
+  const corners = oriented ? oriented.corners : outline.corners;
+  if (minimum < 125 && !corners) return null;
+  const pad = Math.max(6, Math.round(Math.min(best.right - best.left, best.bottom - best.top) * .075));
   return {
     left: Math.max(0, best.left - pad), right: Math.min(width, best.right + pad + 1),
     top: Math.max(0, best.top - pad), bottom: Math.min(height, best.bottom + pad + 1),
     analysisWidth: width, analysisHeight: height, corners,
+    sides: oriented ? null : outline.sides,
+    rotation: oriented?.rotation || 0,
   };
 }
 
@@ -192,12 +266,37 @@ function drawPhoto(photo, bounds) {
   return { canvas, context, left, top, width, height };
 }
 
+function maskExterior(source, bounds) {
+  const { canvas, context } = source;
+  const { sides } = bounds;
+  const across = canvas.width / (bounds.right - bounds.left);
+  const down = canvas.height / (bounds.bottom - bounds.top);
+  const inset = Math.max(6, canvas.width * .035);
+  // Retain a guard band around the fitted lines. Samples near the ends are
+  // deliberately left in place when a fold or curl makes the edges diverge.
+  const guard = (sides.bottom - sides.top) * .06;
+  for (let y = 0; y < canvas.height; y++) {
+    const row = y / down + bounds.top;
+    if (row < sides.top + guard || row > sides.bottom - guard) continue;
+    const left = (sides.left.offset + sides.left.slope * row - bounds.left) * across;
+    const right = (sides.right.offset + sides.right.slope * row - bounds.left) * across;
+    if (right - left < canvas.width * .45) continue;
+    context.fillRect(0, y, Math.max(0, left - inset), 1);
+    const end = Math.min(canvas.width, right + inset);
+    context.fillRect(end, y, canvas.width - end, 1);
+  }
+}
+
 function warpPaper(source, bounds, photo) {
   const corners = bounds.corners.map(([x, y]) => [
     (x * photo.width / bounds.analysisWidth - source.left) * source.canvas.width / source.width,
     (y * photo.height / bounds.analysisHeight - source.top) * source.canvas.height / source.height,
   ]);
-  const [tl, tr, bl, br] = corners;
+  // Keep text that touches an estimated edge of the white paper component.
+  const center = corners.reduce(([x, y], [cx, cy]) => [x + cx / 4, y + cy / 4], [0, 0]);
+  const [tl, tr, bl, br] = corners.map(([x, y]) => [
+    x + (x - center[0]) * .025, y + (y - center[1]) * .015,
+  ]);
   const distance = (a, b) => Math.hypot(b[0] - a[0], b[1] - a[1]);
   const width = (distance(tl, tr) + distance(bl, br)) / 2;
   const height = (distance(tl, bl) + distance(tr, br)) / 2;
@@ -327,7 +426,7 @@ function enhancePhoto(source, flattenLighting) {
 }
 
 
-function sampleInkSlope(image, [x, y, fractionX, fractionY], minGain) {
+function sampleInkSlope(image, [x, y, fractionX, fractionY], minGain, limit = 7.5) {
   const sourceWidth = image.width * fractionX;
   const sourceHeight = image.height * fractionY;
   const previewScale = Math.min(1, 1180 / Math.max(sourceWidth, sourceHeight));
@@ -355,9 +454,8 @@ function sampleInkSlope(image, [x, y, fractionX, fractionY], minGain) {
   if (ink.length < 600) return 0;
 
   // Correctly aligned dark letter edges converge into tighter horizontal bands.
-  const padding = Math.ceil(width * .15) + 2;
+  const padding = Math.ceil(Math.tan((limit + 1) * Math.PI / 180) * width / 2) + 3;
   const profile = new Float32Array(height + padding * 2);
-  const limit = 7.5;
   function score(angle) {
     profile.fill(0);
     const slope = Math.tan(angle * Math.PI / 180);
@@ -382,9 +480,12 @@ function sampleInkSlope(image, [x, y, fractionX, fractionY], minGain) {
     const value = score(angle);
     if (value > best.score) best = { angle, score: value };
   }
-  for (let angle = -limit; angle <= limit; angle += .5) check(angle);
+  const stepSize = limit > 10 ? 1.5 : .5;
+  for (let angle = -limit; angle <= limit; angle += stepSize) check(angle);
   const coarseAngle = best.angle;
-  for (let step = -4; step <= 4; step++) check(coarseAngle + step * .1);
+  for (let step = -Math.ceil(stepSize * 6); step <= Math.ceil(stepSize * 6); step++) {
+    check(coarseAngle + step * .1);
+  }
 
   return Math.abs(best.angle) >= .55 && Math.abs(best.angle) < limit && best.score > baseline * (1 + minGain)
     ? Math.round(best.angle * 10) / 10 : 0;
@@ -401,21 +502,81 @@ function measureInkSlope(image) {
   return sampleInkSlope(image, [0, 0, 1, 1], .03);
 }
 
-function deskewCanvas(image, angle) {
-  const radians = -angle * Math.PI / 180;
+function rotateCanvas(image, angle, background = null) {
+  const radians = angle * Math.PI / 180;
   const sin = Math.abs(Math.sin(radians));
-  const cos = Math.cos(radians);
+  const cos = Math.abs(Math.cos(radians));
   const width = image.width * cos + image.height * sin;
   const height = image.width * sin + image.height * cos;
   const scale = scanScale(width, height, 0);
   const { canvas, context } = canvasAt(width * scale, height * scale);
+  if (background) {
+    context.fillStyle = background;
+    context.fillRect(0, 0, canvas.width, canvas.height);
+  }
   context.translate(canvas.width / 2, canvas.height / 2);
   context.rotate(radians);
   context.scale(scale, scale);
   context.drawImage(image, -image.width / 2, -image.height / 2);
-  image.width = 1;
-  image.height = 1;
   return canvas;
+}
+
+function releaseCanvas(canvas) {
+  canvas.width = 1;
+  canvas.height = 1;
+}
+
+function rotateInPlace(image, angle) {
+  const rotated = rotateCanvas(image, angle);
+  releaseCanvas(image);
+  return rotated;
+}
+
+function emphasizeInk(primary) {
+  const { canvas, context } = canvasAt(primary.width, primary.height);
+  context.drawImage(primary, 0, 0);
+  const frame = context.getImageData(0, 0, canvas.width, canvas.height);
+  for (let pixel = 0; pixel < frame.data.length; pixel += 4) {
+    // Lower the paper-white point to clear residual shadows, without making a
+    // hard black/white decision that would erase thin thermal strokes.
+    const tone = (frame.data[pixel] - 27) * (255 / 202);
+    frame.data[pixel] = tone;
+    frame.data[pixel + 1] = tone;
+    frame.data[pixel + 2] = tone;
+  }
+  context.putImageData(frame, 0, 0);
+  return canvas;
+}
+
+function* fallbackCrops(primary, photo, uncropped) {
+  const center = sampleInkSlope(primary, [.18, .17, .64, .65], .09, 51);
+  const upper = sampleInkSlope(primary, [.15, .06, .7, .61], .09, 51);
+  if (Math.abs(center) >= 9 && Math.abs(center - upper) <= 3) {
+    yield { canvas: rotateCanvas(primary, -(center + upper) / 2), label: 'oblique' };
+  }
+  if (primary.width > primary.height * 1.12) {
+    yield { canvas: rotateCanvas(primary, 90), label: 'sideways' };
+    yield { canvas: rotateCanvas(primary, 270), label: 'sideways-opposite' };
+  }
+  yield { canvas: rotateCanvas(primary, 180), label: 'upside-down' };
+  const frame = drawPhoto(photo, null).canvas;
+  try {
+    const angles = center < 0 ? [45, -45] : [-45, 45];
+    for (const angle of angles) {
+      const turned = rotateCanvas(frame, angle, '#303030');
+      try {
+        const view = paperViews({ image: turned, width: turned.width, height: turned.height });
+        releaseCanvas(view.alternate);
+        yield { canvas: view.primary, label: angle < 0 ? 'left-oblique-crop' : 'right-oblique-crop' };
+      } finally {
+        releaseCanvas(turned);
+      }
+    }
+  } finally {
+    releaseCanvas(frame);
+  }
+  yield { canvas: emphasizeInk(primary), label: 'faint-print' };
+  if (uncropped) yield { canvas: uncropped(), label: 'full-frame' };
 }
 
 function* detailCrops(canvas) {
@@ -434,40 +595,67 @@ function* detailCrops(canvas) {
     detail.context.drawImage(canvas, 0, y, canvas.width, height, margin, margin,
       detail.canvas.width - margin * 2, detail.canvas.height - margin * 2);
     const scaleY = (detail.canvas.height - margin * 2) / height;
-    yield { canvas: detail.canvas, position, offset: y - margin / scaleY, scale: scaleY };
+    const scaleX = (detail.canvas.width - margin * 2) / canvas.width;
+    yield { canvas: detail.canvas, position, offset: y - margin / scaleY, scale: scaleY, offsetX: -margin / scaleX, scaleX };
   }
 }
 
-export async function prepareReceiptPhoto(blob) {
-  const photo = await decodePhoto(blob);
+function paperViews(photo) {
+  const bounds = paperBounds(photo);
+  const source = drawPhoto(photo, bounds);
+  const rectified = bounds?.corners && warpPaper(source, bounds, photo);
+  const color = rectified || source;
+  if (rectified) releaseCanvas(source.canvas);
+  else if (bounds?.sides) maskExterior(source, bounds);
+
+  let primary = enhancePhoto(color, true);
+  let alternate = color.canvas;
+  const rotation = bounds?.rotation || 0;
+  if (rotation && !rectified) {
+    primary = rotateInPlace(primary, rotation);
+    alternate = rotateInPlace(alternate, rotation);
+  }
+  const deskewAngle = measureInkSlope(primary);
+  if (deskewAngle) {
+    primary = rotateInPlace(primary, -deskewAngle);
+    alternate = rotateInPlace(alternate, -deskewAngle);
+  }
+  return { primary, alternate, bounds, rectified, rotation, deskewAngle };
+}
+
+export async function prepareReceiptPhoto(blob, angle = 0) {
+  let photo = await decodePhoto(blob);
   try {
-    const bounds = paperBounds(photo);
-    const source = drawPhoto(photo, bounds);
-    const rectified = bounds?.corners && warpPaper(source, bounds, photo);
-    const color = rectified || source;
-    if (rectified) {
-      source.canvas.width = 1;
-      source.canvas.height = 1;
+    if (Number.isFinite(angle) && angle !== 0) {
+      const turned = rotateCanvas(photo.image, angle, '#303030');
+      photo.close();
+      photo = { image: turned, width: turned.width, height: turned.height, close: () => releaseCanvas(turned) };
     }
-    let primary = enhancePhoto(color, Boolean(bounds));
-    let alternate = color.canvas;
-    const deskewAngle = rectified ? 0 : measureInkSlope(primary);
-    if (deskewAngle) {
-      primary = deskewCanvas(primary, deskewAngle);
-      alternate = deskewCanvas(alternate, deskewAngle);
+    const { primary, alternate, bounds, rectified, rotation, deskewAngle } = paperViews(photo);
+    const images = new Set([primary, alternate]);
+    const uncropped = bounds ? () => {
+      const canvas = drawPhoto(photo, null).canvas;
+      images.add(canvas);
+      return canvas;
+    } : null;
+    function* trackRegions(regions) {
+      for (const region of regions) {
+        images.add(region.canvas);
+        yield region;
+      }
     }
     return {
       primary,
       rectified: Boolean(rectified),
       deskewAngle,
+      geometry: { cropped: Boolean(bounds), rectified: Boolean(rectified), rotation: rotation - deskewAngle },
       alternate: () => alternate,
-      uncropped: bounds ? () => drawPhoto(photo, null).canvas : null,
-      detailRegions: () => detailCrops(primary),
+      uncropped,
+      detailRegions: (image = primary) => trackRegions(detailCrops(image)),
+      fallbackCandidates: () => trackRegions(fallbackCrops(primary, photo, uncropped)),
       close: () => {
-        primary.width = 1;
-        primary.height = 1;
-        alternate.width = 1;
-        alternate.height = 1;
+        for (const canvas of images) releaseCanvas(canvas);
+        images.clear();
         photo.close();
       },
     };

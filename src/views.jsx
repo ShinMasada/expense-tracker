@@ -289,8 +289,14 @@ export function AddExpense({ onCamera, onUpload, onManual, saving, entries, onOp
   </div>;
 }
 
-function ReceiptPreview({ entry, readReceipt }) {
+function ReceiptPreview({ entry, readReceipt, onRetryScan, canScan }) {
   const [state, setState] = useState({ url: '', extension: '', error: '' });
+  const [angle, setAngle] = useState(0);
+  const [aspect, setAspect] = useState(1);
+  const radians = angle * Math.PI / 180;
+  const sin = Math.abs(Math.sin(radians));
+  const cos = Math.abs(Math.cos(radians));
+  const scale = Math.min(1, 1 / (cos + sin / aspect), 1 / (cos + sin * aspect));
   useEffect(() => {
     let active = true;
     let url;
@@ -316,8 +322,20 @@ function ReceiptPreview({ entry, readReceipt }) {
       </a>}
     </div>
     {state.url ? <a href={state.url} target="_blank" rel="noreferrer" className="receipt-preview">
-      <img src={state.url} alt="Original receipt" />
+      <img src={state.url} alt="Receipt photo" onLoad={({ currentTarget }) => {
+        setAspect(currentTarget.naturalWidth / currentTarget.naturalHeight || 1);
+      }} style={angle ? { transform: 'rotate(' + angle + 'deg) scale(' + scale + ')' } : undefined} />
     </a> : <p className="photo-status">{state.error || 'Opening photo…'}</p>}
+    {state.url && <details className="receipt-straighten">
+      <summary>Straighten photo</summary>
+      <label>
+        <span>Rotation <output>{angle}°</output></span>
+        <input type="range" min="-180" max="180" value={angle} aria-label="Receipt rotation"
+          onChange={(event) => setAngle(Number(event.target.value))} />
+      </label>
+      <button className="button button-outline" type="button" disabled={!canScan || angle === 0}
+        onClick={() => onRetryScan(entry.id, angle)}>Read straightened photo</button>
+    </details>}
   </section>;
 }
 
@@ -399,7 +417,8 @@ export function ExpenseEditor({ entry, defaultCurrency, onSave, onSetChecked, on
           <button type="button" className="text-button" onClick={() => setConfirmDelete(false)}>Keep expense</button>
         </div>}
       </form>
-      {status && <ReceiptPreview entry={entry} readReceipt={readReceipt} />}
+      {status && <ReceiptPreview entry={entry} readReceipt={readReceipt} onRetryScan={onRetryScan}
+        canScan={!busy && entry.scanState !== 'queued' && scanProgress == null} />}
     </div>
   </>;
 }

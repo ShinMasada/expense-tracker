@@ -2,22 +2,32 @@ const totalLabels = [
   {
     kind: 'paid',
     priority: 5,
-    pattern: /\b(?:(?:total|amount)\s+(?:paid|charged)|paid\s+amount|payment\s+total)\b|領\s*収\s*金\s*額|お?\s*支\s*払(?:\s*い)?\s*(?:金\s*額|額)/i,
+    pattern: /\b(?:(?:total|amount|amt\.?)\s+(?:paid|charged)|paid\s+amount|payment\s+total)\b|領\s*収\s*金\s*額|お?\s*支\s*払(?:\s*い)?\s*(?:金\s*額|額|合\s*計)|お?\s*会\s*計\s*金\s*額/i,
   },
   {
     kind: 'grand',
     priority: 4,
-    pattern: /\b(?:grand\s+total|final\s+total|total\s+sale|net\s+total)\b|(?:税\s*込|お買上(?:げ)?|お会計)\s*合\s*計(?:\s*金?\s*額)?|総\s*合\s*計/i,
+    pattern: /\b(?:grand\s+total|final\s+total|total\s+sale|sale\s+total|net\s+total|total\s+after\s+tax)\b|(?:税\s*込(?:み)?|お?\s*買\s*(?:い\s*)?上(?:げ)?|お\s*会\s*計)\s*(?:合\s*計(?:\s*金?\s*額)?|金?\s*額)|(?:総\s*合\s*計|合\s*計)\s*[(（]?\s*税\s*込(?:み)?\s*[)）]?|総\s*合\s*計/i,
   },
   {
     kind: 'due',
     priority: 2,
-    pattern: /\b(?:total\s+due|amount\s+due|balance\s+due)\b|請\s*求\s*金\s*額/i,
+    pattern: /\b(?:total\s+due|(?:amount|amt\.?)\s+due|balance\s+due)\b|請\s*求\s*(?:金\s*額|額)/i,
   },
   {
     kind: 'total',
     priority: 3,
-    pattern: /\b(?:t\s*[o0]\s*t\s*a\s*l(?:\s+amount)?|purchase\s+total)\b|(?:合\s*計|お\s*買\s*上(?:げ)?)(?:\s*金?\s*額)?|総\s*額|お\s*会\s*計/i,
+    pattern: /\b(?:t\s*[o0]\s*t\s*a\s*l(?:\s+amount)?|purchase\s+total)\b|(?:合\s*計|お\s*買\s*(?:い\s*)?上(?:げ)?)(?:\s*金?\s*額)?|総\s*額|お\s*会\s*計|^\s*(?:現|料\s*金|運\s*賃|代\s*金)\s*計(?=\s|[:¥\d]|$)/i,
+  },
+  {
+    kind: 'amount',
+    priority: 2,
+    pattern: /^(?:金\s*額|(?:ご?\s*利\s*用|取\s*引)\s*金?\s*額|amount)(?=\s|[:¥$\d]|$)/i,
+  },
+  {
+    kind: 'wallet',
+    priority: 1,
+    pattern: /^(?:(?:QR|コード)\s*決\s*済|PayPay|メルペイ|楽天ペイ|au\s*PAY|d\s*払\s*い)(?:\s*(?:決済|支払(?:い)?))?(?:\s*金?\s*額)?(?=\s|[:¥$\d]|$)/i,
   },
   {
     kind: 'card',
@@ -28,30 +38,33 @@ const totalLabels = [
     kind: 'card',
     priority: 1,
     explicitAmount: true,
-    pattern: /^(?:visa|master\s*card|amex|american express|discover|jcb|credit(?:\s+card)?|debit(?:\s+card)?)(?:\s+(?:credit|debit|payment))?\b/i,
+    pattern: /^(?:visa|master\s*card|amex|american express|discover|jcb|credit(?:\s+card)?|debit(?:\s+card)?)(?:\s+(?:credit|debit|payment))?(?:\s+(?:total|amount|paid))?\b/i,
   },
 ];
 
 const taxJurisdiction = /^(?:state|local|county|city|municipal|district)\s+(?:sales\s+)?tax\b/i;
 const supportingLabels = [
-  { kind: 'subtotal', pattern: /^(?:sub[\s-]*total(?:\s+before\s+tax)?\b|小\s*計)/i },
+  { kind: 'subtotal', pattern: /^(?:sub[\s-]*total(?:\s+before\s+tax)?\b|(?:商\s*品|品\s*代)\s*合\s*計|小\s*計)/i },
   { kind: 'taxBase', pattern: /^(?:(?:軽\s*減)?\s*\d+\s*%\s*(?:課\s*税|対\s*象)|課\s*税\s*(?:対\s*象|金\s*額))/ },
-  { kind: 'tax', pattern: /^(?:(?:(?:(?:state\s*(?:&|and)\s*local|state|local|county|city|municipal|district|total)\s+)?(?:sales\s+)?)?tax(?:\s+total)?\b|(?:消\s*費\s*税|外\s*税|税\s*額)(?:\s*等|\s*合\s*計)?)/i },
+  { kind: 'tax', pattern: /^(?:(?:(?:(?:state\s*(?:&|and)\s*local|state|local|county|city|municipal|district|total)\s+)?(?:sales\s+)?)?tax(?:\s+total)?\b|\d+(?:\.\d+)?\s*%\s*外\s*税(?!\s*(?:対|タ))|(?:消\s*費\s*税|外\s*税|税\s*額)(?:\s*等|\s*合\s*計|\s*計)?|税\s*合\s*計)/i },
   { kind: 'tip', pattern: /^(?:tip|gratuity)\b|^チ\s*ッ\s*プ/i },
-  { kind: 'cash', pattern: /^(?:cash(?:\s+(?:tender(?:ed)?|received|paid|amount))?\b|現\s*金(?:\s*額)?|お?\s*預(?:\s*り|\s*か\s*り))/i },
-  { kind: 'change', pattern: /^(?:change(?:\s+due)?\b|お?\s*釣\s*[り銭])/i },
-  { kind: 'discount', pattern: /^(?:discount(?:s)?\b|値\s*引(?:\s*き)?|割\s*引(?:\s*き)?)/i },
+  { kind: 'cash', pattern: /^(?:cash(?:\s+(?:tender(?:ed)?|received|paid|amount))?\b|(?:(?:投\s*入|受\s*領)\s*)?現\s*金(?:\s*額|\s*お?\s*預(?:り|かり))?|お?\s*預(?:\s*り|\s*か\s*り)(?:\s*合\s*計|\s*金?\s*額)?)/i },
+  { kind: 'change', pattern: /^(?:change(?:\s+due)?\b|お?\s*釣\s*[り銭](?:\s*金?\s*額)?)/i },
+  { kind: 'discount', pattern: /^(?:discount(?:s)?\b|値\s*引(?:\s*き)?(?:\s*合\s*計)?|割\s*引(?:\s*き)?(?:\s*合\s*計)?|クーポン\s*値\s*引)/i },
+  { kind: 'voucher', pattern: /^(?:クーポン(?:\s*(?:利\s*用|支\s*払(?:い)?))?|商品券(?:\s*支払(?:い)?)?|gift\s+(?:card|certificate)\s+(?:payment|tender))(?=\s|[:¥$\d]|$)/i },
 ];
 
-const excludedTotal = /\b(?:sub[\s-]*total|(?:tax(?:es)?|tips?|savings?|discounts?|refunds?|cash|change|tender(?:ed)?)\s+total|total\s+(?:tax(?:es)?|tips?|savings?|discounts?|refunds?|cash|change|tender(?:ed)?|items?|qty|quantity|units?|before\s+tax|excl\.?\s+(?:tax|vat)))\b|小\s*計|(?:消費税|外税|内税|税額)\s*(?:の)?\s*合\s*計|合\s*計\s*(?:点数|個数|税額)|^\s*(?:お?預(?:り|かり)|お?釣[り銭]|税\s*額|返\s*金)/i;
+const excludedTotal = /\b(?:sub[\s-]*total|(?:tax(?:es)?|tips?|savings?|discounts?|refunds?|cash|change|tender(?:ed)?)\s+total|total\s+(?:tax(?:es)?|tips?|savings?|discounts?|refunds?|cash|change|tender(?:ed)?|items?|qty|quantity|units?|before\s+tax|excl\.?\s+(?:tax|vat)))\b|\b(?:pre[\s-]*tax|non[\s-]*taxable|taxable|merchandise|points?|rewards?)\s+total\b|\btotal\s+(?:before|excl(?:uding)?\.?\s*)\s*(?:tax|vat|gst)\b|小\s*計|税\s*抜(?:き)?\s*(?:合\s*計|金\s*額)?|(?:商\s*品|品\s*代|値\s*引|割\s*引|消費税|外税|内税|税額|税)\s*(?:の)?\s*合\s*計|合\s*計\s*(?:点数|個数|税額|ポイント|[(（]?\s*税\s*抜)|(?:値引|割引|ポイント|お預り|お釣り|釣銭)(?:合計)?(?:の)?金額|^\s*(?:お?預(?:り|かり)|お?釣[り銭]|税\s*額|返\s*金)/i;
 const cashTenderTotal = /^\s*cash\s+(?:(?:total|amount)\s+)?(?:paid|charged|tendered)\b/i;
 const itemCount = /^(?:\d+\s*(?:点|品|個|items?))$/i;
-const moneyPattern = /^(?:(US\s*\$|USD(?:\s*\$)?|JPY(?:\s*¥)?|JP\s*¥|\$|¥|金)\s*)?((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?:\s*(USD|JPY|円(?:也)?|\$|¥))?$/i;
+const moneyPattern = /^(?:(US\s*\$|USD(?:\s*\$)?|JPY(?:\s*¥)?|JP\s*¥|\$|¥|金)\s*)?((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?|\.\d{1,2})(?:\s*(USD|JPY|円(?:也)?|\$|¥))?$/i;
 const japaneseCurrency = /¥|\bJPY\b|\d\s*円/i;
-const usCurrency = /\bUSD\b|\bUS\s*\$|(?:^|[^\p{L}])\$\s*\d|\d\s*\$/iu;
+const usCurrency = /\bUSD\b|\bUS\s*\$|(?:^|[^\p{L}])\$\s*(?:\d|\.\d)|\d\s*\$/iu;
 const explicitSupportedCurrency = /\b(?:USD|JPY)\b|\bUS\s*\$|\bJP\s*¥/i;
-const foreignCurrency = /\b(?:AUD|CAD|EUR|GBP|HKD|KRW|SGD|TWD|CNY)\b|[€£₩]|(?<!\p{L})(?:(?:CA|AU|HK|NT|NZ)\s*|[ACS])\$/iu;
-const japaneseWriting = /[ぁ-ゖァ-ヺ]|合\s*計|領\s*収|消\s*費\s*税|円/;
+const foreignCurrency = /\b(?:AED|AUD|CAD|CHF|CNY|EUR|GBP|HKD|IDR|INR|KRW|MXN|MYR|NZD|PHP|SGD|THB|TWD|VND)\b|[€£₩]|(?<!\p{L})(?:(?:CA|AU|HK|NT|NZ)\s*|[ACS])\$/iu;
+const japaneseReceiptLabel = /合\s*計|領\s*収|お?\s*会\s*計|消\s*費\s*税|税\s*込|小\s*計|お?\s*預(?:り|かり)|釣\s*[り銭]|支\s*払|ご\s*利\s*用|現\s*金|ク\s*レ\s*ジ\s*ッ\s*ト|電\s*子\s*マ\s*ネ\s*ー/;
+const japaneseScript = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/gu;
+const usAddress = /\b(?:AL|AK|AZ|AR|CA|CO|CT|DE|DC|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY)\s+\d{5}(?:\s*-\s*\d{4})?(?:\s+(?:US|USA))?$/;
 const monthNames = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 const monthName = '(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)';
 const monthFirstDate = new RegExp('\\b' + monthName + '\\s+(\\d{1,2})(?:st|nd|rd|th)?[,]?\\s+(\\d{4}|\\d{2})\\b', 'i');
@@ -77,8 +90,8 @@ function detectCurrency(text) {
 
 function stripDecoration(segment) {
   return segment
-    .replace(/^\s*(?:\((?:税込|incl\.?\s+(?:tax|vat))\)\s*)/i, '')
-    .replace(/\s*(?:\((?:税込|incl\.?\s+(?:tax|vat))\)|incl\.?\s+(?:tax|vat))\s*$/i, '')
+    .replace(/^\s*(?:[\[(]\s*)?(?:税込(?:み)?|(?:incl(?:uding|usive)?\.?|with)\s+(?:tax|vat|gst))(?:\s*[\])])?\s*/i, '')
+    .replace(/\s*(?:[\[(]\s*)?(?:税込(?:み)?|(?:incl(?:uding|usive)?\.?|with)\s+(?:tax|vat|gst))(?:\s*[\])])?\s*$/i, '')
     .replace(/^(?:[\s:=*#·•…※]+|\.{2,}\s*)+|[\s:=*#·•…※]+$/g, '');
 }
 
@@ -101,35 +114,38 @@ function parseMoney(segment, contextCurrency) {
 
   const [, prefix = '', digits, suffix = ''] = parts;
   const amount = Number(digits.replace(/,/g, ''));
-  if (!Number.isFinite(amount) || amount <= 0 || !Number.isSafeInteger(Math.round(amount * 100))) return null;
+  if (!Number.isFinite(amount) || amount < 0 || !Number.isSafeInteger(Math.round(amount * 100))) return null;
 
   const currency = detectCurrency([prefix, digits, suffix].join(' '));
   if ((currency ?? contextCurrency) === 'JPY' && !Number.isInteger(amount)) return null;
   return { amount, currency, explicit, decimal: /\.\d{2}$/.test(digits) };
 }
 
-function amountOnLine(lines, index, line, label, contextCurrency) {
+function amountOnLine(lines, index, line, label, contextCurrency, adjacent = true) {
   const match = line.match(label.pattern);
   const before = stripDecoration(line.slice(0, match.index));
   let after = stripDecoration(line.slice(match.index + match[0].length));
+  if (['total', 'grand', 'subtotal', 'paid'].includes(label.kind)) {
+    after = after.replace(/^(?:\/\s*)?\d+\s*(?:点|品|個|items?)\s*[,/:]?\s*/i, '');
+  }
   if (label.kind === 'discount') after = after.replace(/^(?:([¥$])\s*)?[-−]\s*/, '$1');
   if (label.kind === 'tax') after = after.replace(/^\(?\s*\d+(?:\.\d+)?\s*%\s*\)?\s*/, '');
 
   let value = parseMoney(after, contextCurrency);
-  if (!value && !after && label.priority && label.kind !== 'card') {
+  if (!value && !after && label.priority && !['card', 'wallet'].includes(label.kind)) {
     value = parseMoney(before, contextCurrency);
-    if (!value && (!before || itemCount.test(before))) {
+    if (!value && adjacent && (!before || itemCount.test(before))) {
       const next = parseMoney(lines[index + 1] ?? '', contextCurrency);
       if (next && (next.currency || next.decimal || (contextCurrency === 'JPY' && next.amount >= 100))) {
         value = next;
       }
     }
   }
-  if (!value && !before && !after && !label.priority) {
+  if (!value && adjacent && !before && !after && !label.priority) {
     const next = parseMoney(lines[index + 1] ?? '', contextCurrency);
     if (next?.currency || next?.decimal) value = next;
   }
-  if (!value || (label.explicitAmount && !value.explicit && !value.decimal)) return null;
+  if (!value || (value.amount === 0 && label.priority) || (label.explicitAmount && !value.explicit && !value.decimal)) return null;
   const { decimal, ...amount } = value;
   return { ...amount, decimal, kind: label.kind, priority: label.priority ?? 0, label: match[0].trim(), lineIndex: index };
 }
@@ -152,7 +168,8 @@ function readAmountColumn(lines, start, contextCurrency) {
 
   const rows = headings.map((heading, offset) => {
     const value = parseMoney(lines[start + headings.length + offset] ?? '', contextCurrency);
-    if (!value || (!value.currency && !value.decimal && contextCurrency !== 'JPY')) return null;
+    if (!value || (value.amount === 0 && heading.priority)
+      || (!value.currency && !value.decimal && contextCurrency !== 'JPY')) return null;
     return { ...heading, ...value };
   });
   if (rows.some((row) => !row)) return null;
@@ -166,18 +183,85 @@ function readAmountColumn(lines, start, contextCurrency) {
   return { rows: expected === cents(rows.at(-1).amount) ? rows : [], consumed: headings.length * 2 };
 }
 
-function collectAmounts(lines, contextCurrency) {
+function labelFor(line) {
+  const compact = compactJapanese(line);
+  const isSupporting = excludedTotal.test(compact) || cashTenderTotal.test(line);
+  const tender = totalLabels.find(({ kind, pattern }) => (kind === 'wallet' || kind === 'card') && pattern.test(line));
+  return (!isSupporting && (tender || totalLabels.find(({ pattern }) => pattern.test(line))))
+    || supportingLabels.find(({ pattern }) => pattern.test(line));
+}
+
+function amountGeometry(lines, rows, contextCurrency) {
+  const labels = [];
+  const amounts = [];
+  for (const [lineIndex, row] of (rows || []).entries()) {
+    const segments = row?.segments?.length ? row.segments : row ? [row] : [];
+    for (const segment of segments) {
+      const { x, y, width, height } = segment;
+      if (![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0) continue;
+      const text = normalizeLine(segment.text || '');
+      if (!text || !lines[lineIndex]) continue;
+      const center = segment === row ? y : y + height / 2;
+      const value = parseMoney(text, contextCurrency);
+      if (value && (value.explicit || value.decimal || contextCurrency === 'JPY')) {
+        amounts.push({ value, x, center, height, lineIndex });
+        continue;
+      }
+      const label = labelFor(text);
+      if (!label) continue;
+      const match = text.match(label.pattern);
+      const before = stripDecoration(text.slice(0, match.index));
+      const after = stripDecoration(text.slice(match.index + match[0].length));
+      if ((!before || itemCount.test(before)) && !after) {
+        labels.push({ label, lineIndex, right: x + width, center, height, text: match[0].trim() });
+      }
+    }
+  }
+
+  const pairs = [];
+  for (const label of labels) {
+    for (const amount of amounts) {
+      const em = Math.min(label.height, amount.height);
+      const gap = amount.x - label.right;
+      const distance = Math.abs(amount.center - label.center);
+      if (gap >= -em * .15 && distance <= em * .6 && (amount.value.amount > 0 || !label.label.priority)
+        && (!label.label.explicitAmount || amount.value.explicit || amount.value.decimal)) {
+        pairs.push({ label, amount, distance: distance / em });
+      }
+    }
+  }
+  const result = new Map();
+  const used = new Set();
+  for (const { label, amount } of pairs.sort((a, b) => a.distance - b.distance)) {
+    if (result.has(label.lineIndex) || used.has(amount)) continue;
+    const tied = pairs.some((pair) => pair.label === label && pair.amount !== amount
+      && pair.amount.value.amount !== amount.value.amount
+      && pair.distance <= Math.abs(amount.center - label.center) / Math.min(label.height, amount.height) + .12);
+    if (tied) continue;
+    result.set(label.lineIndex, {
+      ...amount.value, kind: label.label.kind, priority: label.label.priority ?? 0, label: label.text,
+      lineIndex: label.lineIndex, valueLineIndex: amount.lineIndex,
+    });
+    used.add(amount);
+  }
+  return result;
+}
+
+function collectAmounts(lines, contextCurrency, rows) {
+  const positioned = amountGeometry(lines, rows, contextCurrency);
+  const claimed = new Set([...positioned.values()].map(({ valueLineIndex }) => valueLineIndex));
   const candidates = [];
   for (let index = 0; index < lines.length; index++) {
-    let line = lines[index];
-    if (/^(?:\d+\s*[点品個]\s*)?合$/.test(line) && /^計(?=\s|[:¥\d]|$)/.test(lines[index + 1] ?? '')) {
+    let line = lines[index].replace(/^\(\s*(.+?)\s*\)$/, '$1');
+    const next = lines[index + 1] ?? '';
+    if ((/^(?:\d+\s*[点品個]\s*)?合$/.test(line) && /^計(?=\s|[:¥\d]|$)/.test(next))
+      || (/^amount$/i.test(line) && /^(?:paid|due|charged)\b/i.test(next))) {
       line += ' ' + lines[++index];
     }
-    const isSupporting = excludedTotal.test(compactJapanese(line)) || cashTenderTotal.test(line);
-    const label = (!isSupporting && totalLabels.find(({ pattern }) => pattern.test(line)))
-      || supportingLabels.find(({ pattern }) => pattern.test(line));
+    const label = labelFor(line);
     if (!label) continue;
-    const amount = amountOnLine(lines, index, line, label, contextCurrency);
+    const amount = positioned.get(index)
+      ?? amountOnLine(lines, index, line, label, contextCurrency, !claimed.has(index + 1));
     if (amount) {
       candidates.push(amount);
     } else if (label.kind === 'subtotal') {
@@ -204,24 +288,35 @@ function corroboratingAmounts(candidates) {
     .map((row) => [row.label.toLowerCase() + ':' + row.amount, Math.round(row.amount * 100)]));
   const tax = combinedTaxes.size === 1 ? [...combinedTaxes][0]
     : !combinedTaxes.size && itemizedTaxes.size ? [...itemizedTaxes.values()].reduce((sum, cents) => sum + cents, 0) / 100 : null;
-  const discount = single('discount') ?? 0;
+  // Line-item discounts above the subtotal are already included in it.
+  const subtotalIndex = candidates.filter((row) => row.kind === 'subtotal' && row.amount === subtotal)
+    .reduce((index, row) => Math.max(index, row.lineIndex), -1);
+  const discounts = new Set(candidates.filter((row) => row.kind === 'discount' && row.lineIndex > subtotalIndex)
+    .map(({ amount }) => amount));
+  const discount = discounts.size === 1 ? [...discounts][0] : 0;
   const tip = single('tip');
   const cash = single('cash');
   const change = single('change');
   const card = single('card');
+  const wallet = single('wallet');
+  const voucher = single('voucher');
   const from = new Set();
   const include = (amount) => from.add(Math.round(amount * 100));
   if (subtotal != null && (tax != null || discount)) {
     include(subtotal + (tax ?? 0) - discount);
     if (tip != null) include(subtotal + (tax ?? 0) - discount + tip);
   }
-  const netCash = cash == null ? null : cash - (change ?? 0);
-  if (netCash > 0 && change != null && card == null) include(netCash);
-  if (netCash > 0 && card != null) include(netCash + card);
-  return { from, subtotal, tax, tip, discount, splitCashCard: netCash > 0 && card != null };
+  const tenderedCash = candidates.some(({ kind, label }) => kind === 'cash' && /tendered|\btend\b|\btnd\b|received|預|投入/i.test(label));
+  const netCash = cash == null || (tenderedCash && change == null) ? null : cash - (change ?? 0);
+  const otherTender = candidates.some(({ kind, amount }) => amount > 0 && ['card', 'wallet', 'voucher'].includes(kind));
+  if (netCash > 0 && change != null && !otherTender) include(netCash);
+  const components = [netCash, card, wallet, voucher].filter((amount) => amount > 0);
+  const splitTender = (netCash > 0 && card != null) || new Set(components).size > 1;
+  if (splitTender) include(components.reduce((sum, amount) => sum + amount, 0));
+  return { from, subtotal, tax, tip, discount, splitTender, cash, change };
 }
 
-function totalGroups(candidates, contextCurrency) {
+function totalGroups(candidates, contextCurrency, cashOnly, changePrinted) {
   const groups = new Map();
   for (const candidate of candidates.filter((row) => row.priority > 0)) {
     const currency = candidate.currency ?? contextCurrency;
@@ -232,24 +327,33 @@ function totalGroups(candidates, contextCurrency) {
   return [...groups.values()].map((group) => {
     const sameCurrency = candidates.filter((row) => !row.currency || !group.currency || row.currency === group.currency);
     const math = corroboratingAmounts(sameCurrency);
-    const claims = new Set(group.rows.map((row) => row.kind + ':' + compactJapanese(row.label).toLowerCase()));
+    const claims = new Set(group.rows.filter(({ kind }) => kind !== 'amount' && kind !== 'due')
+      .map((row) => row.kind + ':' + compactJapanese(row.label).toLowerCase()));
+    const hasFinalLabel = group.rows.some(({ kind }) => kind === 'total' || kind === 'grand' || kind === 'paid');
+    const otherTender = sameCurrency.some(({ kind, amount }) => amount > 0 && ['card', 'wallet', 'voucher'].includes(kind));
+    const exactCash = cashOnly && hasFinalLabel && math.cash === group.amount && !otherTender
+      && (math.change === 0 || (math.change == null && !changePrinted));
     return {
       ...group,
       priority: Math.max(...group.rows.map((row) => row.priority)),
-      corroborated: claims.size > 1 || math.from.has(Math.round(group.amount * 100)),
+      corroborated: claims.size > 1 || exactCash || math.from.has(Math.round(group.amount * 100)),
       implausiblyLow: !math.discount && (
         (math.subtotal != null && group.amount * 2 < math.subtotal)
         || (math.tax != null && group.amount <= math.tax)
       ),
       tip: math.tip,
-      splitCashCard: math.splitCashCard,
+      splitTender: math.splitTender,
     };
   }).sort((first, second) => second.priority - first.priority);
 }
 
-function findTotal(lines, contextCurrency) {
-  const candidates = collectAmounts(lines, contextCurrency);
-  const groups = totalGroups(candidates, contextCurrency);
+function findTotal(lines, contextCurrency, rows, payment) {
+  const candidates = collectAmounts(lines, contextCurrency, rows);
+  const change = supportingLabels.find(({ kind }) => kind === 'change');
+  const changePrinted = lines.some((line) => change.pattern.test(line.replace(/^\(\s*/, '')));
+  const groups = totalGroups(candidates, contextCurrency, payment === 'cash', changePrinted).filter((group) =>
+    group.corroborated || group.rows.some(({ kind }) => kind !== 'amount'));
+
   const priority = groups[0]?.priority ?? 0;
   if (!priority) return { amount: null, currency: null, priority, candidates, evidence: null };
 
@@ -264,8 +368,8 @@ function findTotal(lines, contextCurrency) {
     group.currency === chosen.currency && group.priority === 1 && chosen.tip != null
     && Math.round(group.amount * 100) === Math.round((chosen.amount + chosen.tip) * 100)
   );
-  if (tippedCharge && !tippedCharge.splitCashCard) chosen = { ...tippedCharge, corroborated: true };
-  if (chosen.priority === 1 && chosen.splitCashCard) return conflicting;
+  if (tippedCharge && !tippedCharge.splitTender) chosen = { ...tippedCharge, corroborated: true };
+  if (chosen.priority === 1 && chosen.splitTender) return conflicting;
 
   // A clipped amount can look valid on its own. Let independently printed rows
   // and receipt arithmetic overrule it only when they agree on a larger reading.
@@ -274,16 +378,21 @@ function findTotal(lines, contextCurrency) {
   );
   if (chosen.implausiblyLow || substantiallyLarger.length > 0) {
     const alternatives = substantiallyLarger.filter((group) =>
-      group.corroborated && !group.implausiblyLow && (group.priority > 1 || !group.splitCashCard)
+      group.corroborated && !group.implausiblyLow && (group.priority > 1 || !group.splitTender)
     );
     if (alternatives.length === 1 && !chosen.corroborated) chosen = alternatives[0];
     else if (chosen.implausiblyLow || !chosen.corroborated) return conflicting;
   }
 
 
+  const priced = chosen.rows.some((row) => row.explicit || row.decimal)
+    || (chosen.currency === 'JPY' && Number.isInteger(chosen.amount) && chosen.amount >= 100);
   const evidence = chosen.corroborated ? 'corroborated'
-    : chosen.priority === 1 || !chosen.rows.some((row) => row.explicit || row.decimal) ? 'weak' : 'labeled';
-  return { amount: chosen.amount, currency: chosen.currency, priority: chosen.priority, candidates, evidence };
+    : chosen.priority <= 2 || !priced ? 'weak' : 'labeled';
+  return {
+    amount: chosen.amount, currency: chosen.currency, priority: chosen.priority, candidates, evidence,
+    explicitCurrency: chosen.rows.some((row) => row.explicit && row.currency === chosen.currency),
+  };
 }
 
 function formatDate(year, month, day) {
@@ -338,7 +447,7 @@ function dateFromLine(line, currency) {
 }
 
 const irrelevantDate = /\b(?:expir\w*|exp\.?|valid\s+thru|valid\s+until|due\s+date|return\s+by)\b|有効期限|利用期限|支払期限/i;
-const purchaseDate = /\b(?:transaction|purchase|sale|order)\s+date\b|\bordered\b|(?:ご?利用|お?買上げ?|お?取引|購入)日/i;
+const purchaseDate = /\b(?:transaction|purchase|sale|order)\s+date\b|\bordered\b|(?:ご?\s*利\s*用|お?\s*買\s*(?:い\s*)?上げ?|お?\s*取\s*引|購\s*入)\s*日/i;
 const labeledDate = /\bdate\b|日付|日時|発行日/i;
 
 function findDate(lines, currency) {
@@ -373,6 +482,7 @@ const damagedReceiptHeading = /^(?:[領令誠][収收導][証證証書](?:し)?|
 function cleanMerchant(candidate) {
   return candidate
     .replace(/^[^\p{L}\p{N}]+/u, '')
+    .replace(/^(?:株式会社|有限会社|合同会社)\s*(?=\S)/u, '')
     .replace(/(?<=\p{L})\s*['’]\s*(?=s\b)/giu, "'")
     .replace(/\s+(?:#\s*\d+|(?:store|shop)\s*#?\s*\d+|レジ\s*[:：].*)\s*$/i, '')
     .trim();
@@ -402,7 +512,7 @@ function websiteMerchant(lines, header) {
   return null;
 }
 
-function findTitle(lines, currency) {
+function findTitle(lines, currency, rows) {
   const header = lines.slice(0, 12);
   if (header.some((line) => /\bGott\s*['’]?\s*s\s+Road\s*side\b/i.test(line))) {
     return { value: "Gott's Roadside", evidence: 'branded' };
@@ -414,31 +524,64 @@ function findTitle(lines, currency) {
   const fromWebsite = websiteMerchant(lines, header);
   if (fromWebsite) return { value: fromWebsite, evidence: 'branded' };
 
-  let headerName = null;
-  for (const line of header) {
+  const names = [];
+  let afterDate = false;
+  for (const [index, line] of header.entries()) {
     const labeled = line.match(namedMerchant)?.[1];
-    const cleaned = cleanMerchant(labeled ?? line);
-    if (!cleaned || !/\p{L}/u.test(cleaned) || cleaned.length > 120) continue;
-    if (dateFromLine(cleaned, currency) || isTotalLine(cleaned)) break;
+    const segments = (rows?.[index]?.segments || []).filter(({ text, height }) => text.trim() && height > 0)
+      .sort((a, b) => b.height - a.height);
+    const [emphasis, secondary] = segments;
+    const visiblyBilingual = emphasis && secondary && /\p{Script=Han}/u.test(line) && /[a-z]{3}/i.test(line)
+      && emphasis.height >= secondary.height * 1.2
+      && /^(?:[a-z]+(?:\s+[a-z]+){1,5}|[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー]{2,12})$/iu.test(emphasis.text.trim());
+    const cleaned = cleanMerchant(labeled ?? (visiblyBilingual ? emphasis.text : line));
+    if (!cleaned || cleaned.length > 120) continue;
+    if (isTotalLine(cleaned)) break;
+    if (dateFromLine(cleaned, currency)) {
+      afterDate = true;
+      continue;
+    }
     const compact = compactJapanese(cleaned);
+    if (labeled && /\p{L}/u.test(cleaned)) return { value: cleaned, evidence: 'labeled', lineIndex: index };
     if (contactLine.test(cleaned) || /(?:\b[A-Z]{2}\s+\d{5}(?:-\d{4})?$|@.*\.\w+$)/.test(cleaned)
-      || receiptHeading.test(cleaned) || paymentHeading.test(compact) || receiptMetadata.test(compact) || damagedReceiptHeading.test(compact)) continue;
-    if (/[\d¥$€]\s*[\d,.]+\s*$/.test(cleaned)) continue;
-    if (labeled) return { value: cleaned, evidence: 'labeled' };
-    if (!headerName) headerName = cleaned;
+      || /^(?:東京都|北海道|(?:京都|大阪)府|.{2,4}県)\s*.+/u.test(compact)
+      || receiptHeading.test(cleaned) || paymentHeading.test(compact) || receiptMetadata.test(compact)
+      || damagedReceiptHeading.test(compact) || /^(?:check|ticket|order|receipt)\s*#?\s*\d+\b/i.test(cleaned)
+      || /^(?:電子マネー|交通系IC|Suica|PayPay|QUICPay|nanaco|Mastercard|American Express)$/i.test(compact)
+      || (afterDate && /^(?:お?菓子|洋(?:生)?菓子|和菓子|商品|品名|食品|食料品)$/.test(compact))) continue;
+    if (/[¥$€]\s*[\d,.]|[\d¥$€]\s*[\d,.]+\s*$|\d[\d,.]*\s*円(?:\s|$)/.test(cleaned)) break;
+    const shortLogo = index === 0 && /^[A-Z]{2,4}(?:\s+[A-Z]{2,4})?$/.test(compact);
+    if (!shortLogo && !/(?:[a-z]{3}|\p{Script=Han}{2}|[\p{Script=Hiragana}\p{Script=Katakana}ー]{2})/iu.test(compact)) continue;
+    const geometry = rows?.[index];
+    const height = Number.isFinite(geometry?.height) ? geometry.height : 0;
+    names.push({ value: compact, index, height, afterDate });
   }
 
   if (lines.slice(header.length).some((line) => brandedFooter.test(compactJapanese(line)))) {
     return { value: 'Takashimaya', evidence: 'branded' };
   }
-  return { value: headerName, evidence: headerName ? 'header' : null };
+  const heights = (rows || []).slice(0, 24).map((row) => row?.height)
+    .filter((height) => Number.isFinite(height) && height > 0).sort((first, second) => first - second);
+  const median = heights[Math.floor(heights.length / 2)] || 1;
+  const score = (name) => -name.index * .8 - (name.afterDate ? 2 : 0)
+    + Math.min(8, Math.max(0, (name.height / median - 1) * 8));
+  const best = [...names].sort((first, second) => score(second) - score(first))[0];
+  if (!best) return { value: null, evidence: null };
+
+  const joined = names.find((name) => name.index === best.index + 1);
+  const nextKind = joined && /^(?:(?:coffee\s+)?shop|store|(?:super)?market|restaurant|diner|café|cafe|bakery|pharmacy|grocery|mart|supercenter|food\s+center|department\s+store|スーパー|商店|薬局|食堂)$/i.test(joined.value);
+  const similarSize = joined && best.height > 0 && joined.height / best.height >= .67 && joined.height / best.height <= 1.33;
+  if (nextKind && similarSize && !best.value.toLowerCase().includes(joined.value.toLowerCase())) {
+    return { value: best.value + ' ' + joined.value, evidence: 'header', lineIndex: best.index };
+  }
+  return { value: best.value, evidence: 'header', lineIndex: best.index };
 }
 
 const cardBrand = '\\b(?:visa|master\\s*card|amex|american\\s+express|discover|jcb|diners)\\b';
 const cardTender = new RegExp('(?:^|\\b(?:payment(?:\\s+method)?|tender(?:\\s+type)?|paid(?:\\s+(?:by|with))?)\\s*[:=]?\\s*)(?:' + cardBrand + '|(?:(?:credit|debit)\\s+)?card\\b|(?:credit|debit)(?:\\s*[:=]|$))', 'i');
 const cardTransaction = new RegExp(cardBrand + '\\s*(?:credit\\b|debit\\b|sale\\b|[:=]|[X*•]{2,}|\\d{4}\\b)', 'i');
 const paymentOptions = /\b(?:(?:we\s+)?accept(?:s|ed)?\s+(?:all\s+)?(?:major\s+)?(?:cards?|cash|visa|credit)|(?:payment\s+methods?|(?:credit\s+)?cards?)\s+(?:accepted|available)|(?:visa|master\s*card)\s*(?:or|\/|and)\s*(?:visa|master\s*card)|cash\s*(?:or|\/|and)\s*(?:credit|card)|credit\s+card\s*(?:or|\/|and)\s*cash)\b|ご利用可能|お支払方法一覧/i;
-const cashPayment = /^(?:(?:payment(?:\s+method)?|tender(?:\s+type)?|paid(?:\s+(?:by|with))?)\s*[:=]?\s*)?cash(?:\s+(?:tendered|received|paid|amount))?(?:\s*[:=]?\s*(?:\$|USD|¥)?\s*[\d,.]+)?$/i;
+const cashPayment = /^(?:(?:payment(?:\s+method)?|tender(?:\s+type)?|paid(?:\s+(?:by|with))?)\s*[:=]?\s*)?cash(?:\s+(?:tendered|tend\.?|tnd\.?|received|paid|amount))?(?:\s*[:=]?\s*(?:\$|USD|¥)?\s*[\d,.]+)?$/i;
 
 function findPayment(lines) {
   let card = false;
@@ -534,30 +677,105 @@ function findCategory(lines, title) {
   return first.id;
 }
 
-export function parseReceipt(text) {
+function receiptLocale(lines) {
+  if (lines.some((line) => usAddress.test(line))) return { currency: 'USD', evidence: 'address' };
+  if (lines.some((line) => japaneseReceiptLabel.test(line))) return { currency: 'JPY', evidence: 'locale' };
+  const japaneseLines = lines.filter((line) => (line.match(japaneseScript)?.length || 0) >= 3);
+  if (japaneseLines.length >= 2 && japaneseLines.join('').match(japaneseScript).length >= 7) {
+    return { currency: 'JPY', evidence: 'locale' };
+  }
+  return null;
+}
+
+function parseReceiptDocument(text, rows) {
   const lines = text.split(/\r?\n/).map(normalizeLine).filter(Boolean);
   const normalized = lines.join('\n');
   const explicitCurrency = detectCurrency(normalized);
   const hasCurrencyMarker = japaneseCurrency.test(normalized) || usCurrency.test(normalized) || foreignCurrency.test(normalized);
-  const inferredCurrency = !hasCurrencyMarker && japaneseWriting.test(normalized) ? 'JPY' : null;
-  const total = findTotal(lines, explicitCurrency ?? inferredCurrency);
+  const locale = hasCurrencyMarker ? null : receiptLocale(lines);
+  const payment = findPayment(lines);
+  const total = findTotal(lines, explicitCurrency ?? locale?.currency, rows, payment);
   const foreignTotal = foreignCurrency.test(normalized) && !explicitSupportedCurrency.test(normalized);
-  const currency = foreignTotal ? null : total.currency ?? explicitCurrency ?? inferredCurrency;
+  const currency = foreignTotal ? null : total.currency ?? explicitCurrency ?? locale?.currency ?? null;
+  const currencyEvidence = !currency ? null : total.explicitCurrency ? 'amount'
+    : explicitCurrency === currency ? 'printed' : locale?.evidence ?? null;
   const amount = currency === 'JPY' && !Number.isInteger(total.amount) ? null : total.amount;
-  const title = findTitle(lines, currency);
+  const title = findTitle(lines, currency, rows);
 
   return {
     amount,
     currency,
+    currencyEvidence,
     date: findDate(lines, currency),
     title: title.value,
     titleEvidence: title.evidence,
+    titleLineIndex: title.lineIndex ?? null,
     category: findCategory(lines, title.value),
-    payment: findPayment(lines),
+    payment,
     text,
     ambiguous: total.ambiguous ?? false,
     totalPriority: total.priority,
     totalCandidates: total.candidates,
     totalEvidence: total.evidence,
   };
+}
+
+
+function sidewaysSegments(rows) {
+  const spans = [];
+  for (const [sourceLineIndex, row] of (rows || []).entries()) {
+    for (const segment of row?.segments || []) {
+      if (segment.text?.trim().length >= 3 && [segment.x, segment.y, segment.width, segment.height].every(Number.isFinite)
+        && segment.width > 0 && segment.height > 0) spans.push({ ...segment, sourceLineIndex });
+    }
+  }
+  const vertical = spans.filter(({ width, height }) => height > width * 2.2).length;
+  return vertical >= 4 && vertical >= spans.length * .66 ? spans : null;
+}
+
+function turnedRows(spans, clockwise) {
+  const segments = spans.map(({ x, y, width, height, ...other }) => ({
+    ...other, x: clockwise ? -y - height : y, y: clockwise ? x : -x - width,
+    width: height, height: width,
+  })).sort((a, b) => (a.y + a.height / 2) - (b.y + b.height / 2));
+  const lines = [];
+  for (const segment of segments) {
+    const center = segment.y + segment.height / 2;
+    const last = lines.at(-1);
+    if (last && Math.abs(center - last.y) <= Math.min(last.height, segment.height) * .47) {
+      last.segments.push(segment);
+    } else {
+      lines.push({ y: center, height: segment.height, sourceLineIndex: segment.sourceLineIndex, segments: [segment] });
+    }
+  }
+  return lines.map((line) => {
+    line.segments.sort((a, b) => a.x - b.x);
+    return { ...line, text: line.segments.map(({ text }) => text).join(' ') };
+  });
+}
+
+function evidenceRank(receipt) {
+  const amountScore = receipt.totalEvidence === 'corroborated' ? 8 : receipt.totalEvidence === 'labeled' ? 5 : 0;
+  return amountScore + Number(Boolean(receipt.currency)) + Number(Boolean(receipt.date))
+    + (receipt.title ? receipt.titleEvidence === 'header' ? 2 : 4 : 0);
+}
+
+export function parseReceipt(text, { rows } = {}) {
+  const original = parseReceiptDocument(text, rows);
+  const segments = sidewaysSegments(rows);
+  if (!segments) return original;
+
+  const candidates = [false, true].map((clockwise) => {
+    const turned = turnedRows(segments, clockwise);
+    const receipt = parseReceiptDocument(turned.map(({ text }) => text).join('\n'), turned);
+    return {
+      ...receipt,
+      totalCandidates: receipt.totalCandidates.map((candidate) => ({
+        ...candidate, lineIndex: turned[candidate.lineIndex]?.sourceLineIndex ?? 0,
+      })),
+      titleLineIndex: turned[receipt.titleLineIndex]?.sourceLineIndex ?? null,
+    };
+  }).filter((receipt) => original.amount == null || receipt.amount == null || original.amount === receipt.amount
+    || (receipt.totalEvidence === 'corroborated' && original.totalEvidence !== 'corroborated'));
+  return [original, ...candidates].sort((a, b) => evidenceRank(b) - evidenceRank(a))[0];
 }
