@@ -1,9 +1,10 @@
 import { parseReceipt } from './receipt-parser.js';
 import { prepareReceiptPhoto } from './receipt-image.js';
+import { combineReceiptReadings } from './receipt-consensus.js';
 
 export { parseReceipt };
 
-function openWorker(createWorker, languages, oem, logger) {
+function openTesseract(createWorker, languages, oem, logger) {
   let timeout;
   let abandoned = false;
   return new Promise((resolve, reject) => {
@@ -11,8 +12,7 @@ function openWorker(createWorker, languages, oem, logger) {
       abandoned = true;
       reject(new Error(String(error)));
     };
-    timeout = setTimeout(() => fail('The receipt scanner took too long to start.'), 60_000);
-
+    timeout = setTimeout(() => fail('The receipt scanner took too long to start.'), 45_000);
     createWorker(languages, oem, { logger, errorHandler: fail }).then((worker) => {
       if (abandoned) void worker.terminate().catch(() => {});
       else resolve(worker);
@@ -20,15 +20,42 @@ function openWorker(createWorker, languages, oem, logger) {
   }).finally(() => clearTimeout(timeout));
 }
 
-function textInReadingOrder(blocks) {
+function openPaddle() {
+  const worker = new Worker(new URL('./receipt-worker.js', import.meta.url), { type: 'module' });
+  return {
+    async read(canvas, strategy) {
+      const blob = await new Promise((resolve, reject) => {
+        canvas.toBlob((image) => image ? resolve(image) : reject(new Error('Could not prepare the receipt photo.')));
+      });
+      const image = await blob.arrayBuffer();
+      return new Promise((resolve, reject) => {
+        const timeout = setTimeout(() => {
+          worker.terminate();
+          reject(new Error('The OCR model took too long to respond.'));
+        }, 75_000);
+        worker.onmessage = ({ data }) => {
+          clearTimeout(timeout);
+          if (data.error) reject(new Error(data.error));
+          else resolve(data);
+        };
+        worker.onerror = () => {
+          clearTimeout(timeout);
+          reject(new Error('The OCR model could not start in this browser.'));
+        };
+        worker.postMessage({ image, strategy }, [image]);
+      });
+    },
+    close: () => worker.terminate(),
+  };
+}
+
+function tesseractRows(blocks) {
   const lines = (blocks || []).flatMap((block) =>
     (block.paragraphs || []).flatMap((paragraph) => paragraph.lines || [])
   ).filter((line) => line.text?.trim() && line.bbox)
-    .map(({ text, bbox }) => ({
-      text: text.trim(),
-      left: bbox.x0,
-      height: bbox.y1 - bbox.y0,
-      center: (bbox.y0 + bbox.y1) / 2,
+    .map(({ text, bbox, confidence }) => ({
+      text: text.trim(), confidence: confidence / 100,
+      left: bbox.x0, height: bbox.y1 - bbox.y0, center: (bbox.y0 + bbox.y1) / 2,
     })).sort((a, b) => a.center - b.center);
   const rows = [];
   for (const line of lines) {
@@ -39,92 +66,134 @@ function textInReadingOrder(blocks) {
       rows.push([line]);
     }
   }
-  return rows.map((parts) => parts.sort((a, b) => a.left - b.left).map((line) => line.text).join(' ')).join('\n');
+  return rows.map((parts) => ({
+    text: parts.sort((a, b) => a.left - b.left).map((line) => line.text).join(' '),
+    confidence: Math.min(...parts.map((line) => line.confidence)),
+  }));
 }
 
-function combineReadings(readings) {
-  const ranked = [...readings].sort((a, b) => {
-    const details = (result) => ['date', 'currency', 'title', 'category', 'payment']
-      .filter((key) => result[key] != null).length;
-    return (b.totalPriority || 0) - (a.totalPriority || 0) || details(b) - details(a)
-      || (b.confidence || 0) - (a.confidence || 0);
-  });
-  const totals = ranked.filter((result) => result.amount != null || result.ambiguous);
-  const priority = totals[0]?.totalPriority ?? 0;
-  const strongest = totals.filter((result) => (result.totalPriority ?? 0) === priority);
-  const amounts = new Set(strongest.map((result) => result.amount).filter((amount) => amount != null));
-  const currencies = new Set(strongest.map((result) => result.currency).filter(Boolean));
-  const ambiguous = amounts.size > 1 || currencies.size > 1 || strongest.some((result) => result.ambiguous);
-  const amount = ambiguous ? null : [...amounts][0] ?? null;
-  const currency = currencies.size > 1 ? null : [...currencies][0] ?? ranked.find((result) => result.currency)?.currency ?? null;
-  const sources = currency ? ranked.filter((result) => result.currency == null || result.currency === currency) : ranked;
-  const first = (key) => sources.find((result) => result[key])?.[key] ?? null;
-  const singleValue = (key) => {
-    const values = new Set(sources.map((result) => result[key]).filter(Boolean));
-    return values.size === 1 ? [...values][0] : null;
-  };
+function parseRows(rows, confidence, source, pass) {
+  const nonempty = rows.filter(({ text }) => text.trim());
+  const parsed = parseReceipt(nonempty.map(({ text }) => text).join('\n'));
+  const candidates = parsed.totalCandidates.filter((candidate) => candidate.amount === parsed.amount);
+  const matching = candidates.map(({ lineIndex }) => nonempty[lineIndex]?.confidence ?? confidence);
   return {
-    amount, currency, ambiguous, date: singleValue('date'), title: first('title'),
-    payment: singleValue('payment'), category: singleValue('category'),
-    confidence: ranked[0].confidence, text: ranked[0].text,
+    ...parsed, source, pass, confidence,
+    totalConfidence: matching.length ? Math.max(...matching) : confidence,
+    explicitTotal: candidates.some(({ explicit }) => explicit),
   };
+}
+
+function mergeRegions(regions) {
+  const positioned = regions.flatMap(({ rows, offset, scale }) => rows.map((row) => ({
+    ...row, y: offset + row.y / scale, height: row.height / scale,
+  }))).sort((a, b) => a.y - b.y);
+  const rows = [];
+  for (const row of positioned) {
+    const previous = rows.at(-1);
+    if (!previous || row.y - previous.y > .56 * Math.min(row.height, previous.height)) {
+      rows.push(row);
+      continue;
+    }
+    // One printed line must not count as two amounts when crops overlap.
+    const score = (item) => item.confidence + Math.min(.12, item.text.length * .003);
+    if (score(row) > score(previous)) rows[rows.length - 1] = row;
+  }
+  const confidence = regions.reduce((sum, item) => sum + item.confidence, 0) / regions.length;
+  return { rows, confidence };
+}
+
+function hasReceiptDetails(result) {
+  return result.amount != null && result.currency && result.date && result.title;
+}
+
+async function readWithPaddle(prepared, readings, report) {
+  const engine = openPaddle();
+  try {
+    report(.12);
+    const initial = await engine.read(prepared.primary, 'per-line');
+    readings.push(parseRows(initial.rows, initial.confidence, 'paddle', 'paddle-full'));
+    report(.38);
+    const first = combineReceiptReadings(readings);
+    if (hasReceiptDetails(first) && first.totalEvidence === 'confirmed' && first.payment && first.category) return;
+
+    const regional = [];
+    for (const { canvas, offset, scale } of prepared.detailRegions()) {
+      try {
+        regional.push({ ...await engine.read(canvas, 'per-box'), offset, scale });
+        report(.41 + .06 * regional.length);
+      } finally {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+    }
+    const alternate = regional.length ? mergeRegions(regional) : await engine.read(prepared.alternate(), 'per-box');
+    readings.push(parseRows(alternate.rows, alternate.confidence, 'paddle', 'paddle-detail'));
+  } finally {
+    engine.close();
+  }
+}
+
+async function readWithTesseract(prepared, readings, currencyHint, report) {
+  const { createWorker, OEM, PSM } = await import('tesseract.js');
+  const language = currencyHint === 'JPY' ? ['jpn', 'eng'] : ['eng', 'jpn'];
+  const worker = await openTesseract(createWorker, language, OEM.LSTM_ONLY, ({ status, progress }) => {
+    if (status === 'recognizing text') report(.7 + .25 * progress);
+  });
+  try {
+    async function read(canvas, mode, pass) {
+      await worker.setParameters({ tessedit_pageseg_mode: mode, preserve_interword_spaces: '1' });
+      const { data } = await worker.recognize(canvas, {}, { blocks: true, text: true });
+      const rows = tesseractRows(data.blocks);
+      const confidence = data.confidence / 100;
+      if (rows.length) readings.push(parseRows(rows, confidence, 'tesseract', pass));
+      const raw = data.text.split(/\r?\n/).map((text) => ({ text, confidence }));
+      readings.push(parseRows(raw, confidence, 'tesseract', pass));
+    }
+
+    await read(prepared.primary, PSM.SINGLE_BLOCK, 'tesseract-full');
+    const result = combineReceiptReadings(readings);
+    if (!hasReceiptDetails(result) || result.totalEvidence !== 'confirmed') {
+      await read(prepared.uncropped?.() || prepared.alternate(), PSM.AUTO, 'tesseract-alternate');
+    }
+  } finally {
+    await worker.terminate().catch(() => {});
+  }
 }
 
 async function recognizeReceipt(image, { currencyHint, onProgress }) {
   const prepared = typeof document !== 'undefined' && image instanceof Blob
-    ? await prepareReceiptPhoto(image) : { primary: image, alternate: () => image, close: () => {} };
-  let worker;
-  let completed = false;
-  let phase = 0;
+    ? await prepareReceiptPhoto(image)
+    : { primary: image, alternate: () => image, close: () => {} };
+  const readings = [];
+  let progress = 0;
+  let failure;
+  const report = (next) => {
+    progress = Math.max(progress, next);
+    onProgress({ status: 'recognizing text', progress });
+  };
   try {
-    const { createWorker, OEM, PSM } = await import('tesseract.js');
-    const japaneseFirst = ['jpn', 'eng'];
-    const englishFirst = ['eng', 'jpn'];
-    const languages = currencyHint === 'JPY' ? japaneseFirst : englishFirst;
-    const logger = (event) => {
-      if (event.status !== 'recognizing text') onProgress(event);
-      else onProgress({ ...event, progress: [0, .55, .84][phase] + event.progress * [.55, .29, .15][phase] });
-    };
-    worker = await openWorker(createWorker, languages, OEM.LSTM_ONLY, logger);
-
-    const readings = [];
-    async function read(input, mode) {
-      await worker.setParameters({ tessedit_pageseg_mode: mode, preserve_interword_spaces: '1' });
-      const { data } = await worker.recognize(input, {}, { blocks: true, text: true });
-      const layoutText = textInReadingOrder(data.blocks);
-      for (const text of new Set([data.text || '', layoutText || data.text || ''])) {
-        readings.push({ ...parseReceipt(text), confidence: data.confidence });
-      }
-      return combineReadings(readings);
-    }
-
-    let result = await read(prepared.primary, PSM.SINGLE_BLOCK);
-    const complete = result.amount != null && result.currency && result.date && result.title
-      && result.payment && (result.currency !== 'JPY' || result.category) && result.confidence >= 75;
-    if (!complete) {
+    if (prepared.detailRegions && typeof Worker !== 'undefined' && typeof OffscreenCanvas !== 'undefined') {
       try {
-        phase = 1;
-        const alternateLanguages = result.currency === 'USD' ? englishFirst : japaneseFirst;
-        if (alternateLanguages !== languages) await worker.reinitialize(alternateLanguages, OEM.LSTM_ONLY);
-        result = await read(prepared.alternate(), PSM.AUTO);
-        if (!result.ambiguous && (result.amount == null || !result.currency) && prepared.uncropped) {
-          phase = 2;
-          result = await read(prepared.uncropped(), PSM.SPARSE_TEXT);
-        }
+        await readWithPaddle(prepared, readings, report);
       } catch (error) {
-        if (result.amount == null && !result.title && !result.date) throw error;
+        failure = error;
       }
     }
-    completed = true;
-    onProgress({ status: 'recognizing text', progress: 1 });
-    return result;
+    const first = combineReceiptReadings(readings);
+    if (!hasReceiptDetails(first) || first.totalEvidence !== 'confirmed') {
+      report(.69);
+      try {
+        await readWithTesseract(prepared, readings, first.currency || currencyHint, report);
+      } catch (error) {
+        failure = error;
+      }
+    }
+    if (!readings.length && failure) throw failure;
+    report(1);
+    return combineReceiptReadings(readings);
   } finally {
     prepared.close();
-    if (worker) {
-      await worker.terminate().catch((error) => {
-        if (!completed) console.warn('Could not close the receipt scanner.', error);
-      });
-    }
   }
 }
 

@@ -134,3 +134,148 @@ test('keeps unknown categories and payment methods unassigned and titles intact'
   assert.equal(parsed.category, null);
   assert.equal(parsed.payment, null);
 });
+
+
+test('recovers the printed Japanese charge when a damaged total loses digits', () => {
+  const receipt = [
+    '誠導証し',
+    '登録番号 T9000000000000',
+    'クレジットお買上明細',
+    '2026年10月6日 14:18',
+    '※ 洋 生 菓 子',
+    '350 3点 1,050',
+    '軽減8%課税 1,050',
+    '消費税等 84',
+    '3点 合 計 13円',
+    'お支払内訳 クレジット 1,134',
+    'VISA CREDIT',
+    'ご利用日 26/10/06 14:18:29',
+    'クレジット金額 ¥1,134',
+    'ご来店ありがとうございました',
+    'タカシマヤ アプリ',
+  ].join('\n');
+
+  assert.deepEqual(fields(receipt), {
+    amount: 1134, currency: 'JPY', date: '2026-10-06',
+    title: 'Takashimaya', category: 'snacks', payment: 'card',
+  });
+  const parsed = parseReceipt(receipt);
+  assert.equal(parsed.totalEvidence, 'corroborated');
+  assert.equal(parsed.titleEvidence, 'branded');
+  assert.deepEqual(parsed.totalCandidates.filter((row) => row.priority).map(({ amount, kind, lineIndex, explicit }) =>
+    ({ amount, kind, lineIndex, explicit })), [
+    { amount: 13, kind: 'total', lineIndex: 8, explicit: true },
+    { amount: 1134, kind: 'card', lineIndex: 9, explicit: false },
+    { amount: 1134, kind: 'card', lineIndex: 12, explicit: true },
+  ]);
+});
+
+test('leaves a clipped amount and damaged heading blank when the full amount was not read', () => {
+  const parsed = parseReceipt('誠導証し\n2026年10月6日\nお菓子\n軽減8%課税 1,050\n消費税等 84\n合計 13円');
+  assert.equal(parsed.amount, null);
+  assert.equal(parsed.ambiguous, true);
+  assert.equal(parsed.totalEvidence, 'conflicting');
+  assert.equal(parsed.title, null);
+});
+
+test('uses a card payment supported by US subtotal and tax over a damaged total', () => {
+  const receipt = 'Harbor Cafe\nSubtotal $19.30\nSales Tax $2.11\nT0TAL $1.41\nVISA $21.41';
+  const parsed = parseReceipt(receipt);
+  assert.equal(parsed.amount, 21.41);
+  assert.equal(parsed.currency, 'USD');
+  assert.equal(parsed.totalEvidence, 'corroborated');
+});
+
+test('preserves post-tip amount and verifies a tip and card charge', () => {
+  const receipt = 'Harbor Cafe\nTOTAL $10.00\nTIP $15.00\nVISA $25.00';
+  assert.equal(parseReceipt(receipt).amount, 25);
+  assert.equal(parseReceipt(receipt).totalEvidence, 'corroborated');
+  assert.equal(parseReceipt('Harbor Cafe\nTOTAL $10.00\nAMOUNT PAID $25.00').amount, 25);
+});
+
+test('does not substitute a partial card charge for an unreadable split-tender total', () => {
+  const receipt = 'Corner Shop\nSubtotal $17.00\nCASH $5.00\nCARD AMOUNT $12.00';
+  assert.equal(parseReceipt(receipt).amount, null);
+  assert.equal(parseReceipt(receipt).payment, null);
+});
+
+test('treats a card payment heading as receipt metadata and keeps scanning the item rows', () => {
+  const parsed = parseReceipt('VISA CREDIT\nHarbor Cafe\n06/18/2026\nLunch Sandwich $12.00\nTOTAL $12.00');
+  assert.equal(parsed.title, 'Harbor Cafe');
+  assert.equal(parsed.category, 'food');
+  assert.equal(parsed.payment, 'card');
+});
+
+
+test('pairs a separate subtotal, state and local tax, and total amount column', () => {
+  const parsed = parseReceipt([
+    "Miller's Roadside",
+    'Server: Riley',
+    'Check #51',
+    'Printed 06/07/2026',
+    'Ordered: 6/6/’26 2:13 PM',
+    '1 Original Tenders',
+    'Subtotal',
+    'State & Local Tax',
+    'Total',
+    '$11.00',
+    '$0.96',
+    '$11.96',
+    'VISA CREDIT',
+  ].join('\n'));
+  assert.equal(parsed.title, "Miller's Roadside");
+  assert.equal(parsed.date, '2026-06-06');
+  assert.equal(parsed.amount, 11.96);
+  assert.equal(parsed.currency, 'USD');
+  assert.equal(parsed.payment, 'card');
+  assert.equal(parsed.category, 'food');
+  assert.equal(parsed.totalEvidence, 'corroborated');
+});
+
+test('uses separate state, county and city taxes to corroborate the printed total', () => {
+  const receipt = 'Harbor Cafe\nSubtotal $11.00\nState Tax $0.60\nCounty Tax $0.21\nCity Sales Tax $0.15\nTotal $11.96';
+  const parsed = parseReceipt(receipt);
+  assert.equal(parsed.amount, 11.96);
+  assert.equal(parsed.totalEvidence, 'corroborated');
+});
+
+test('recognizes restaurant point-of-sale details when an item name provides no category cue', () => {
+  const parsed = parseReceipt("Miller's Roadside\nServer: Riley\nCheck #51\nOrdered: 6/6/2026\nOne Gran Torino\nTOTAL $11.96");
+  assert.equal(parsed.category, 'food');
+});
+
+
+test('does not attach the first written amount to a total when separated columns fail arithmetic', () => {
+  const receipt = 'Harbor Cafe\nSubtotal:\nState & Local Tax:\nTotal:\n$11.00\n$0.96\n$12.96';
+  assert.equal(parseReceipt(receipt).amount, null);
+});
+
+
+test('rejects a total misaligned to the tax amount when the subtotal is unreadable', () => {
+  const parsed = parseReceipt('Harbor Cafe\nState & Local Tax $0.96\nTOTAL $0.96');
+  assert.equal(parsed.amount, null);
+  assert.equal(parsed.ambiguous, true);
+});
+
+test('reads a US decimal separator that OCR mistook for a comma', () => {
+  const parsed = parseReceipt("Miller ' s Roadside\nTOTAL $11,96");
+  assert.equal(parsed.amount, 11.96);
+  assert.equal(parsed.title, "Miller's Roadside");
+});
+
+
+test('uses the matching printed website to trim noise from a clearly read merchant header', () => {
+  for (const header of [
+    "Alder's Roadside",
+    "1 Alder’s Roadside",
+    "To n & Country Vi 1 lage Alder's Roadside",
+  ]) {
+    const receipt = header + '\nOrdered: 6/6/’26\nTOTAL $11.96\nwww. alders. example';
+    const parsed = parseReceipt(receipt);
+    assert.equal(parsed.title, "Alder's Roadside");
+    assert.equal(parsed.titleEvidence, 'branded');
+  }
+  const unrelated = parseReceipt('Harbor Cafe\nTOTAL $11.96\nwww.paymentprocessor.example');
+  assert.equal(unrelated.title, 'Harbor Cafe');
+  assert.equal(unrelated.titleEvidence, 'header');
+});

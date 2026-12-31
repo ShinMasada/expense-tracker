@@ -361,7 +361,7 @@ export function ExpenseEditor({ entry, defaultCurrency, onSave, onSetChecked, on
         </div>}
         {suggestionMessage ? <div className="inline-note" role="status"><ReceiptText size={16} />{suggestionMessage}</div>
           : entry?.review && <div className="inline-note"><CircleAlert size={16} />{entry.review}</div>}
-        {scanProgress != null && <div className="inline-note" role="status"><ReceiptText size={16} /> Reading receipt{scanProgress > 0 ? ' · ' + scanProgress + '%' : '…'}</div>}
+        {scanProgress != null && <div className="inline-note" role="status"><ReceiptText size={16} /> {scanProgress <= 12 ? 'Preparing receipt reader…' : 'Reading receipt · ' + scanProgress + '%'}</div>}
         {status && entry.scanState !== 'queued' && scanProgress == null && <button className="text-button retry-button" type="button"
           disabled={busy} onClick={() => onRetryScan(entry.id)}><ReceiptText size={15} /> Read receipt again</button>}
         <div className="field-row amount-fields">

@@ -105,9 +105,9 @@ function receiptFields(result) {
   };
 }
 
-function receiptReview(fields, ambiguous) {
+function receiptReview(fields, { ambiguous }) {
   if (ambiguous) return 'The scan found conflicting totals. Compare them with the receipt.';
-  if (fields.amount == null) return 'Check the photo and enter the total paid.';
+  if (fields.amount == null) return 'Outlay could not verify the total. Check the photo and enter the amount paid.';
   if (!fields.currency) return 'Confirm the currency and total paid.';
   if (!fields.date) return 'Check the purchase date.';
   return '';
@@ -151,8 +151,8 @@ function useReceiptReading(ledger, online) {
           if (current.checkedAt || current.scanCompletedBy === 'manual') {
             return { ...current, scanState: 'done' };
           }
-          const posted = Boolean(fields.amount != null && fields.currency && (fields.date || fields.currency === 'USD'));
-          const review = receiptReview(fields, result.ambiguous);
+          const posted = Boolean(fields.amount != null && fields.currency && fields.date && result.totalEvidence === 'confirmed');
+          const review = receiptReview(fields, result);
           const metadata = {
             title: current.title || fields.title || '',
             category: current.category || fields.category || '',
@@ -431,7 +431,7 @@ function App() {
       const suggestion = Object.fromEntries(Object.entries(fields).filter(([key, value]) =>
         value != null && value !== entry[key] && (key !== 'currency' || fields.amount != null || entry.amount == null)
       ));
-      const review = receiptReview(fields, result.ambiguous);
+      const review = receiptReview(fields, result);
       suggestion.message = Object.keys(suggestion).length
         ? (review ? review + ' ' : '') + 'Save to apply the suggested details.'
         : review || 'The scan matches the saved details.';

@@ -33,7 +33,7 @@ Changes and photos are saved on the device first. The app syncs when connected a
 
 ## Receipt reading and exchange rates
 
-- Receipt reading uses Tesseract.js with English and Japanese text recognition. Your browser downloads the OCR components and reads the image on the device. The first scan needs a connection for those downloads.
-- Outlay fills in the merchant, purchase date, total paid, currency, payment method, and category when it can read them. If the amount is unclear, the photo is saved for manual review. A JPY receipt needs a purchase date before its amount is included in the USD totals. Open an older receipt and select **Read receipt again** to see new suggestions, then save to apply them.
+- Receipt reading uses PaddleOCR with a Tesseract.js fallback for Japanese and English. Your browser downloads the reader on first use. It straightens and enhances receipt photos where possible, then checks the total against the other amounts on the receipt. Photos are read on your device.
+- Outlay fills in the merchant, purchase date, total paid, currency, payment method, and category when it can read them. If the amount is unclear, the photo is saved for manual review. A scanned receipt needs a confirmed total, currency, and purchase date before it is included in the USD totals. Open an older receipt and select **Read receipt again** to see new suggestions, then save to apply them.
 - Frankfurter supplies historical JPY-to-USD rates. Outlay uses the purchase date or the most recent published rate on or before it and stores the rate with the expense. A pending conversion is retried when connected.
 - The Supabase free tier has storage limits and may pause inactive projects. If a project pauses, restore it in the dashboard to resume device sync. Before throwing away an important receipt, check that the saved image is readable and visible on your second device.
